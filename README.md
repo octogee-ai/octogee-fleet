@@ -9,6 +9,8 @@
 
 ## Install
 
+When operating a Cloud release, install the Fleet version named in its release notes. For example, Cloud v0.3.0 was tested with Fleet v0.2.0. The [Cloud release notes](https://github.com/octogee-ai/octogee-cloud/releases/latest) give the tested pair for a new installation.
+
 Each [release](https://github.com/octogee-ai/octogee-fleet/releases) has an
 archive for macOS (`darwin`), Linux and Windows, on `amd64` and `arm64`. The
 archives are named `octogee-fleet_<tag>_<os>_<arch>.tar.gz`, or `.zip` for
@@ -66,7 +68,7 @@ An origin or issuer must use `https`. Plain `http` is accepted only for a loopba
 
 ## Sign in
 
-Operators sign in with a Google account. `octogee-fleet` has no tokens of its own.
+The [local Cloud install](https://github.com/octogee-ai/octogee-cloud/blob/main/docs/kind.md#operate-the-fleet) generates a Fleet configuration and a local operator key. For Google sign-in on a hosted installation, follow the steps below. `octogee-fleet` has no tokens of its own.
 
 Set this up once for each platform:
 
