@@ -47,11 +47,12 @@ var userCommands = []*command{
 		run:      userAssign,
 	},
 	{
-		path: words("user migrate"), usage: "<user> (--to=<gateway> [--source-transfer=retained-pod] | --to-isolated=<sizing profile>)", argc: 1, summary: "Move a placed user to another gateway, or to a new isolated gateway.",
+		path: words("user migrate"), usage: "<user> (--to=<gateway> [--source-transfer=retained-pod] | --to-isolated=<sizing profile> [--sha=<full-sha>])", argc: 1, summary: "Move a placed user to another gateway, or to a new isolated gateway.",
 		flags: []flagSpec{
 			valued("to", "<gateway>", "The gateway to move the user to."),
 			valued("source-transfer", "retained-pod", "Carry the user's state over from their retained pod."),
 			valued("to-isolated", "<sizing profile>", "Create an isolated gateway of this sizing profile and move the user to it."),
+			valued("sha", "<full-sha>", "Boot the new isolated gateway on this published build."),
 		},
 		mutating: true,
 		examples: []string{"ada --to=shared-b", "ada --to-isolated=standard --apply"},
@@ -294,6 +295,9 @@ func userMigrate(i *invocation) error {
 	if i.has("to-isolated") {
 		return userMigrateToIsolated(i)
 	}
+	if i.has("sha") {
+		return errors.New("--sha applies only to a move with --to-isolated=<sizing profile>")
+	}
 	transfer := i.value("source-transfer")
 	if i.has("source-transfer") && transfer != "retained-pod" {
 		return fmt.Errorf("--source-transfer must be retained-pod, got %q", transfer)
@@ -322,6 +326,15 @@ func userMigrateToIsolated(i *invocation) error {
 	if i.has("source-transfer") {
 		return errors.New("--source-transfer applies only to a move with --to=<gateway>")
 	}
+	profile := i.value("to-isolated")
+	body := map[string]any{"sizingProfile": profile}
+	if i.has("sha") {
+		sha, err := fullSHA(i.value("sha"))
+		if err != nil {
+			return err
+		}
+		body["sourceSha"] = sha
+	}
 	user, err := i.namedUser()
 	if err != nil {
 		return err
@@ -329,9 +342,8 @@ func userMigrateToIsolated(i *invocation) error {
 	if user.AssignedGatewayID == "" {
 		return fmt.Errorf("%s has no gateway to move from; use `octogee-fleet user assign` to place them", user.Name)
 	}
-	profile := i.value("to-isolated")
 	return i.apply(change{
-		request: post(admin.Path("users", user.ID, "isolated-gateway"), map[string]any{"sizingProfile": profile}),
+		request: post(admin.Path("users", user.ID, "isolated-gateway"), body),
 		done:    fmt.Sprintf("isolated gateway (%s) requested for %s, and their migration queued", profile, user.Name),
 	})
 }

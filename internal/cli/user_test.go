@@ -94,6 +94,21 @@ func TestUserMigrateToIsolatedIsADryRunUntilApply(t *testing.T) {
 	expectContains(t, applied.stdout, "operation op-recorded")
 }
 
+func TestUserMigrateToIsolatedSelectsGatewayBuild(t *testing.T) {
+	args := []string{"user", "migrate", "ada", "--to-isolated=standard", "--sha=" + sha}
+	want := adminRequest{Method: http.MethodPost, Path: "/api/admin/users/u-ada/isolated-gateway", Body: map[string]any{"sizingProfile": "standard", "sourceSha": sha}}
+	checked := fleet(t, args...)
+	expectRead(t, checked)
+	got := checked.onlyDryRun(t).adminRequest
+	got.Query = nil
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("checked %+v, want %+v", got, want)
+	}
+	expectApplied(t, fleet(t, append(args, "--apply")...), want)
+	expectNothingSent(t, fleet(t, "user", "migrate", "ada", "--to=shared-b", "--sha="+sha))
+	expectNothingSent(t, fleet(t, "user", "migrate", "ada", "--to-isolated=standard", "--sha=abcd"))
+}
+
 func TestUserMigrateNeedsExactlyOneDestination(t *testing.T) {
 	cases := map[string][]string{
 		"both destinations":                     {"user", "migrate", "ada", "--to=shared-b", "--to-isolated=standard"},
