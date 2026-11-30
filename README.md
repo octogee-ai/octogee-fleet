@@ -17,10 +17,11 @@ archives are named `octogee-fleet_<tag>_<os>_<arch>.tar.gz`, or `.zip` for
 Windows, and hold the `octogee-fleet` binary (`octogee-fleet.exe` on Windows)
 with `LICENSE` and this README. The release also has `checksums.txt`.
 
-For example, on a Mac with Apple silicon, using the [GitHub CLI](https://cli.github.com):
+For example, install Fleet v0.2.0 on a Mac with Apple silicon using the
+[GitHub CLI](https://cli.github.com). Substitute the tag your Cloud release names.
 
 ```bash
-gh release download --repo octogee-ai/octogee-fleet --pattern '*_darwin_arm64.tar.gz'
+gh release download v0.2.0 --repo octogee-ai/octogee-fleet --pattern '*_darwin_arm64.tar.gz'
 ```
 
 [Verify the archive](#verify-release-provenance), extract it, and move
@@ -31,10 +32,12 @@ downloads that way.
 With Go installed, you can build a release from source instead:
 
 ```bash
-go install github.com/octogee-ai/octogee-fleet@latest
+go install github.com/octogee-ai/octogee-fleet@v0.2.0
 ```
 
-`octogee-fleet --version` prints the release tag, such as `v0.1.0`.
+Add `$(go env GOPATH)/bin` to your `PATH` if you installed with Go and your
+shell cannot find the command. `octogee-fleet --version` prints the installed
+release tag.
 
 This tool was called `fleet` before. If you have a configuration at `~/.config/fleet/config.json`, move it to `~/.config/octogee-fleet/config.json`, and set `OCTOGEE_FLEET_CONFIG` where you set `FLEET_CONFIG`. Sign in again afterwards.
 
@@ -97,7 +100,10 @@ The `oidc` block takes these fields:
 | `clientSecret` | Only for an issuer that requires one from an installed application, such as Google |
 | `scopes` | Replaces the default `openid email offline_access`. Google needs `["openid", "email"]`. |
 
-Automation names a program instead. Replace `oidc` with `"tokenCommand": ["program", "arg"]`, and `octogee-fleet` runs it from the configuration file's directory and sends the OIDC ID token it prints.
+Automation can supply the operator's bearer through
+`"tokenCommand": ["program", "arg"]`. Replace `oidc` with this setting and Fleet
+runs the command from the configuration file's directory. The Admin API
+validates the token it prints.
 
 ## Use
 
@@ -143,6 +149,9 @@ octogee-fleet completion fish > ~/.config/fish/completions/octogee-fleet.fish
 
 - [The command line](docs/octogee-fleet-cli.md)
 - [The Admin API it calls](docs/admin-api.md)
+- [Build and review a change with a teammate](https://github.com/octogee-ai/octogee-cloud/blob/main/docs/team-project.md)
+  on a Cloud build with Project home. Fleet provisions and places each teammate.
+  They sign in to Project home with their own Mattermost accounts.
 
 ## Test
 
@@ -158,7 +167,7 @@ The release workflow attests each archive. Before extracting a downloaded
 archive, verify it with the GitHub CLI, substituting its actual filename:
 
 ```bash
-gh attestation verify ./octogee-fleet_v0.1.0_darwin_arm64.tar.gz --repo octogee-ai/octogee-fleet
+gh attestation verify ./octogee-fleet_v0.2.0_darwin_arm64.tar.gz --repo octogee-ai/octogee-fleet
 ```
 
 To compare against `checksums.txt` instead, download it beside the archive and run

@@ -3,7 +3,7 @@
 The platform runs OpenClaw gateways for its users:
 
 - A **shared gateway** hosts many users.
-- An **isolated gateway** hosts one user, on its own VM. It is created for that user by `user migrate --to-isolated`, not by `gateway add`.
+- An **isolated gateway** hosts one user in a pod or VM, according to its sizing profile. Use `user migrate --to-isolated` to create and place the user on it.
 
 ## Terms
 
@@ -22,7 +22,7 @@ The platform runs OpenClaw gateways for its users:
 
 - **`--env=<name>` is required.** Names come from the operator's configuration; none are built in.
 - **The Admin API is the only boundary.** `octogee-fleet` needs no database, cluster or cloud credentials, and starts no process except an environment's `tokenCommand`.
-- **Identity is OpenID Connect.** Every request carries the ID token from the operator's sign-in, or the one an environment's `tokenCommand` prints. `octogee-fleet` renews an expired session and never mints or verifies tokens; the Admin API verifies each one.
+- **Every request carries an operator bearer token.** Fleet obtains it through OpenID Connect sign-in or runs the environment's `tokenCommand`. Fleet renews expired OpenID Connect sessions. The Admin API verifies the token.
 - **Reads come first, then at most one mutating request, or one dry run of it.** A token the Admin API rejects stops the command before any mutation.
 - **Mechanism, not policy.** Users move one at a time with `user migrate`. `octogee-fleet` does not decide when to add or retire shared gateways, when to rebalance users, or when to wake or idle an isolated gateway, and it has no commands for automated or advanced recovery of a gateway stuck mid-move; those belong to whatever you run on top of the platform. The one repair it has is `user restore-serving`, for a user a failed move left quiescing.
 - **Dry run by default.** Without `--apply`, a mutating command prints the request it would send, then sends it to the Admin API marked `dryRun=true`. The Admin API runs the checks it makes before admitting the change and answers with what it would do, or with the refusal `--apply` would get. Nothing is changed, and a refusal exits non-zero. A bare `--apply` sends the request for real.
