@@ -6,10 +6,12 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -24,6 +26,7 @@ const (
 	maxLogLine         = 4 << 20
 	capabilitiesHeader = "Admin-Api-Capabilities"
 	dryRunParameter    = "dryRun"
+	tokenExpirySkew    = time.Minute
 )
 
 // DryRun is the capability an Admin API advertises when it answers dry runs.
@@ -120,9 +123,12 @@ type Client struct {
 	Origin string
 	HTTP   Doer
 	Token  func(context.Context) (string, error)
+	Now    func() time.Time
 
 	mutex        sync.Mutex
 	token        string
+	tokenExpiry  time.Time
+	hasExpiry    bool
 	capabilities map[string]bool
 }
 
@@ -198,7 +204,7 @@ func (c *Client) Stream(ctx context.Context, request Request, handle func([]byte
 }
 
 func (c *Client) open(ctx context.Context, request Request) (*http.Response, error) {
-	httpRequest, err := c.build(ctx, request)
+	httpRequest, usedToken, err := c.build(ctx, request)
 	if err != nil {
 		return nil, err
 	}
@@ -210,6 +216,9 @@ func (c *Client) open(ctx context.Context, request Request) (*http.Response, err
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
 		return response, nil
 	}
+	if response.StatusCode == http.StatusUnauthorized {
+		c.evictToken(usedToken)
+	}
 	defer response.Body.Close()
 	data, readErr := io.ReadAll(response.Body)
 	if readErr != nil {
@@ -220,23 +229,23 @@ func (c *Client) open(ctx context.Context, request Request) (*http.Response, err
 	return nil, failure
 }
 
-func (c *Client) build(ctx context.Context, request Request) (*http.Request, error) {
+func (c *Client) build(ctx context.Context, request Request) (*http.Request, string, error) {
 	token, err := c.bearer(ctx)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var body io.Reader
 	if request.Body != nil {
 		data, err := json.Marshal(request.Body)
 		if err != nil {
-			return nil, fmt.Errorf("encode the request body: %w", err)
+			return nil, "", fmt.Errorf("encode the request body: %w", err)
 		}
 		body = bytes.NewReader(data)
 	}
 	target := strings.TrimRight(c.Origin, "/") + request.Target()
 	httpRequest, err := http.NewRequestWithContext(ctx, request.Method, target, body)
 	if err != nil {
-		return nil, fmt.Errorf("build the Admin API request: %w", err)
+		return nil, "", fmt.Errorf("build the Admin API request: %w", err)
 	}
 	httpRequest.Header.Set("Authorization", "Bearer "+token)
 	httpRequest.Header.Set("Accept", "application/json")
@@ -246,21 +255,60 @@ func (c *Client) build(ctx context.Context, request Request) (*http.Request, err
 	if request.IdempotencyKey != "" {
 		httpRequest.Header.Set("Idempotency-Key", request.IdempotencyKey)
 	}
-	return httpRequest, nil
+	return httpRequest, token, nil
+}
+
+func (c *Client) now() time.Time {
+	if c.Now != nil {
+		return c.Now()
+	}
+	return time.Now()
+}
+
+func (c *Client) evictToken(token string) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+	if c.token == token {
+		c.token = ""
+		c.tokenExpiry = time.Time{}
+		c.hasExpiry = false
+	}
 }
 
 func (c *Client) bearer(ctx context.Context) (string, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
-	if c.token != "" {
+	if c.token != "" && (!c.hasExpiry || c.now().Add(tokenExpirySkew).Before(c.tokenExpiry)) {
 		return c.token, nil
 	}
+	c.token = ""
+	c.tokenExpiry = time.Time{}
+	c.hasExpiry = false
 	token, err := c.Token(ctx)
 	if err != nil {
 		return "", err
 	}
 	c.token = token
+	c.tokenExpiry, c.hasExpiry = jwtExpiry(token)
 	return token, nil
+}
+
+func jwtExpiry(token string) (time.Time, bool) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}, false
+	}
+	var claims struct {
+		Exp *float64 `json:"exp"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil || claims.Exp == nil || math.IsNaN(*claims.Exp) || math.IsInf(*claims.Exp, 0) {
+		return time.Time{}, false
+	}
+	return time.Unix(int64(math.Floor(*claims.Exp)), 0), true
 }
 
 func errorBody(data []byte) *HTTPError {
