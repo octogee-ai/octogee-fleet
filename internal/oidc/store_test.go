@@ -2,7 +2,6 @@ package oidc
 
 import (
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"io/fs"
 	"os"
@@ -162,32 +161,170 @@ func (m *memoryKeyring) Delete(service, account string) error {
 	return nil
 }
 
-func TestStoreUsesKeyringAndRemovesStalePlaintextFile(t *testing.T) {
+func TestStoreEncryptsSessionOnDiskWithKeyringKeyAndHidesPlaintext(t *testing.T) {
 	kr := &memoryKeyring{}
 	store := Store{Dir: filepath.Join(t.TempDir(), "state", "octogee-fleet"), Keyring: kr}
 	if err := os.MkdirAll(store.Dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	legacyPath := filepath.Join(store.Dir, "prod.json")
-	if err := os.WriteFile(legacyPath, []byte(`{"idToken":"old"}`), 0o600); err != nil {
+	if err := os.WriteFile(legacyPath, []byte(`{"idToken":"old-plain"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := store.Save("prod", Session{IDToken: "fresh-id", RefreshToken: "fresh-refresh"}); err != nil {
+	if err := store.Save("prod", Session{IDToken: "fresh-id-secret", RefreshToken: "fresh-refresh-secret"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(legacyPath); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("expected legacy plaintext file to be removed, got %v", err)
+	raw, err := os.ReadFile(legacyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "fresh-id-secret") || strings.Contains(string(raw), "fresh-refresh-secret") || strings.Contains(string(raw), "old-plain") {
+		t.Fatalf("plaintext token leaked to disk: %s", raw)
 	}
 	session, found, err := store.Load("prod")
-	if err != nil || !found || session.IDToken != "fresh-id" || session.RefreshToken != "fresh-refresh" {
+	if err != nil || !found || session.IDToken != "fresh-id-secret" || session.RefreshToken != "fresh-refresh-secret" {
 		t.Fatalf("session %+v, found %v, err %v", session, found, err)
 	}
 	if err := store.Delete("prod"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := os.Stat(legacyPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("expected file to be deleted, got %v", err)
+	}
 	if _, found, err := store.Load("prod"); err != nil || found {
 		t.Fatalf("expected deleted session, found %v, err %v", found, err)
+	}
+}
+
+func TestStoreHandlesLargeSessionOver4KBWithMacOSInteractiveLineLimit(t *testing.T) {
+	const lineLimit = 4096
+	stored := map[string]string{}
+	var calls [][]string
+	var maxStdinLine int
+
+	kr := macosKeyring{
+		binary: "/usr/bin/security",
+		run: func(name string, args []string, stdin []byte) ([]byte, []byte, int, error) {
+			calls = append(calls, append([]string{name}, args...))
+			switch {
+			case len(args) == 1 && args[0] == "-i":
+				for _, line := range strings.Split(strings.TrimRight(string(stdin), "\n"), "\n") {
+					if len(line) > maxStdinLine {
+						maxStdinLine = len(line)
+					}
+					if len(line) >= lineLimit {
+						return nil, []byte(`unknown command "aaa"`), 1, errors.New("exit 1")
+					}
+				}
+				line := strings.TrimSpace(string(stdin))
+				idx := strings.LastIndex(line, "-X ")
+				if idx < 0 {
+					return nil, []byte("missing -X"), 1, errors.New("exit 1")
+				}
+				rawHex := strings.TrimSpace(line[idx+3:])
+				decoded, err := hex.DecodeString(rawHex)
+				if err != nil {
+					return nil, []byte("bad hex"), 1, errors.New("exit 1")
+				}
+				stored["prod"] = string(decoded)
+				return nil, nil, 0, nil
+			case len(args) > 0 && args[0] == "find-generic-password":
+				val, ok := stored["prod"]
+				if !ok {
+					return nil, []byte("could not be found in the keychain"), 44, errors.New("exit 44")
+				}
+				return []byte(val + "\n"), nil, 0, nil
+			case len(args) > 0 && args[0] == "delete-generic-password":
+				delete(stored, "prod")
+				return nil, nil, 0, nil
+			default:
+				return nil, []byte("unexpected"), 1, errors.New("exit 1")
+			}
+		},
+	}
+
+	largeIDToken := "hdr." + strings.Repeat("A", 6000) + ".sig"
+	largeRefresh := "ref-" + strings.Repeat("B", 2000)
+	want := Session{
+		IDToken:      largeIDToken,
+		RefreshToken: largeRefresh,
+		Binding:      Binding{Issuer: "https://okta.example", ClientID: "fleet", APIOrigin: "https://admin.example"},
+	}
+
+	store := Store{Dir: filepath.Join(t.TempDir(), "state", "octogee-fleet"), Keyring: kr}
+	if err := store.Save("prod", want); err != nil {
+		t.Fatalf("save large session failed: %v", err)
+	}
+	if maxStdinLine == 0 || maxStdinLine >= 512 {
+		t.Fatalf("expected small key-only security -i stdin line, got %d bytes", maxStdinLine)
+	}
+	for _, arg := range calls[0] {
+		if strings.Contains(arg, "AAAA") || strings.Contains(arg, "BBBB") {
+			t.Fatalf("secret leaked into argv: %v", calls[0])
+		}
+	}
+	diskData, err := os.ReadFile(filepath.Join(store.Dir, "prod.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(diskData), largeIDToken) || strings.Contains(string(diskData), largeRefresh) {
+		t.Fatal("plaintext large session leaked to disk")
+	}
+
+	got, found, err := store.Load("prod")
+	if err != nil || !found || got != want {
+		t.Fatalf("loaded session mismatch: found=%v err=%v", found, err)
+	}
+}
+
+func TestStoreRejectsCrossEnvironmentEncryptedFileTransplant(t *testing.T) {
+	kr := &memoryKeyring{}
+	store := Store{Dir: filepath.Join(t.TempDir(), "state", "octogee-fleet"), Keyring: kr}
+	if err := store.Save("test", Session{IDToken: "test-token"}); err != nil {
+		t.Fatal(err)
+	}
+	kr.items["octogee-fleet:prod"] = append([]byte(nil), kr.items["octogee-fleet:test"]...)
+	data, err := os.ReadFile(filepath.Join(store.Dir, "test.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store.Dir, "prod.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := store.Load("prod"); err == nil {
+		t.Fatal("expected AAD mismatch when transplanting encrypted file across environments")
+	}
+}
+
+func TestStoreStaleKeychainEntryCannotHideNewerFallbackSession(t *testing.T) {
+	kr := &memoryKeyring{}
+	store := Store{Dir: filepath.Join(t.TempDir(), "state", "octogee-fleet"), Keyring: kr}
+
+	if err := store.Save("prod", Session{IDToken: "v1-id", RefreshToken: "v1-refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	kr.unavailable = true
+	if err := store.Save("prod", Session{IDToken: "v2-id", RefreshToken: "v2-refresh"}); err != nil {
+		t.Fatal(err)
+	}
+	kr.unavailable = false
+
+	got, found, err := store.Load("prod")
+	if err != nil || !found || got.IDToken != "v2-id" || got.RefreshToken != "v2-refresh" {
+		t.Fatalf("expected newer fallback session v2, got %+v found=%v err=%v", got, found, err)
+	}
+}
+
+func TestStoreEncryptedFileFailsClosedWhenKeyringUnavailable(t *testing.T) {
+	kr := &memoryKeyring{}
+	store := Store{Dir: filepath.Join(t.TempDir(), "state", "octogee-fleet"), Keyring: kr}
+	if err := store.Save("prod", Session{IDToken: "v1-id"}); err != nil {
+		t.Fatal(err)
+	}
+	kr.unavailable = true
+	if _, _, err := store.Load("prod"); !errors.Is(err, ErrKeyringUnavailable) {
+		t.Fatalf("expected ErrKeyringUnavailable when loading encrypted file without keyring, got %v", err)
 	}
 }
 
@@ -303,7 +440,7 @@ func TestStoreRejectsInvalidEnvironmentNames(t *testing.T) {
 	}
 }
 
-func TestMacOSKeyringUsesStdinWithoutSecretInArgvAndDecodesHex(t *testing.T) {
+func TestMacOSKeyringUsesStdinWithoutSecretInArgvAndRejectsOversizedSecrets(t *testing.T) {
 	var savedHex string
 	var calls [][]string
 	var stdins []string
@@ -336,12 +473,12 @@ func TestMacOSKeyringUsesStdinWithoutSecretInArgvAndDecodesHex(t *testing.T) {
 		},
 	}
 
-	payload, _ := json.Marshal(Session{IDToken: "secret-id", RefreshToken: "secret-refresh"})
+	payload := []byte("v1:" + strings.Repeat("a", 64))
 	if err := kr.Save("octogee-fleet", "prod", payload); err != nil {
 		t.Fatal(err)
 	}
 	for _, arg := range calls[0] {
-		if strings.Contains(arg, "secret-id") || strings.Contains(arg, "secret-refresh") || strings.Contains(arg, hex.EncodeToString(payload)) {
+		if strings.Contains(arg, string(payload)) || strings.Contains(arg, hex.EncodeToString(payload)) {
 			t.Fatalf("secret leaked into argv: %v", calls[0])
 		}
 	}
@@ -357,6 +494,14 @@ func TestMacOSKeyringUsesStdinWithoutSecretInArgvAndDecodesHex(t *testing.T) {
 	}
 	if _, found, err := kr.Load("octogee-fleet", "prod"); err != nil || found {
 		t.Fatalf("expected missing after delete, found %v, err %v", found, err)
+	}
+
+	callsBefore := len(calls)
+	if err := kr.Save("octogee-fleet", "prod", []byte(strings.Repeat("x", 2048))); !errors.Is(err, ErrKeyringUnavailable) {
+		t.Fatalf("expected ErrKeyringUnavailable for oversized macOS keychain line, got %v", err)
+	}
+	if len(calls) != callsBefore {
+		t.Fatal("expected oversized secret to be refused before invoking security")
 	}
 }
 
@@ -387,12 +532,12 @@ func TestSecretToolKeyringPassesSecretViaStdinAndHandlesHeadlessUnavailable(t *t
 		},
 	}
 
-	payload := []byte(`{"idToken":"linux-id","refreshToken":"linux-refresh"}`)
+	payload := []byte("v1:" + strings.Repeat("b", 64))
 	if err := kr.Save("octogee-fleet", "prod", payload); err != nil {
 		t.Fatal(err)
 	}
 	for _, arg := range lastArgs {
-		if strings.Contains(arg, "linux-id") || strings.Contains(arg, "linux-refresh") {
+		if strings.Contains(arg, string(payload)) {
 			t.Fatalf("secret leaked into argv: %v", lastArgs)
 		}
 	}
@@ -418,6 +563,34 @@ func TestSecretToolKeyringPassesSecretViaStdinAndHandlesHeadlessUnavailable(t *t
 	}
 	if err := headless.Save("octogee-fleet", "prod", payload); !errors.Is(err, ErrKeyringUnavailable) {
 		t.Fatalf("expected ErrKeyringUnavailable on save failure, got %v", err)
+	}
+}
+
+func TestNewStoreRespectsInjectedGetenvWithoutTempPathSeam(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state", "octogee-fleet")
+	fileOnly := NewStore(dir, func(k string) string {
+		if k == "OCTOGEE_FLEET_TOKEN_STORE" {
+			return "file"
+		}
+		return ""
+	})
+	if fileOnly.Keyring != nil {
+		t.Fatalf("expected nil keyring when OCTOGEE_FLEET_TOKEN_STORE=file, got %T", fileOnly.Keyring)
+	}
+
+	t.Setenv("OCTOGEE_FLEET_TOKEN_STORE", "file")
+	noop := func(string, []string, []byte) ([]byte, []byte, int, error) { return nil, nil, 0, nil }
+	found := func(bin string) (string, error) { return bin, nil }
+	if kr := newKeyring("darwin", found, func(string) string { return "" }, noop); kr == nil {
+		t.Fatal("expected injected getenv to override process os.Getenv")
+	}
+	if kr := newKeyring("darwin", found, func(k string) string {
+		if k == "OCTOGEE_FLEET_TOKEN_STORE" {
+			return "file"
+		}
+		return ""
+	}, noop); kr != nil {
+		t.Fatalf("expected nil keyring when injected getenv sets file, got %T", kr)
 	}
 }
 

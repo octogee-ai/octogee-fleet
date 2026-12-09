@@ -2,6 +2,10 @@ package oidc
 
 import (
 	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,25 +21,42 @@ import (
 )
 
 const (
-	defaultKeyringService = "octogee-fleet"
-	macosSecurityBinary   = "/usr/bin/security"
-	macosItemNotFoundExit = 44
+	defaultKeyringService   = "octogee-fleet"
+	macosSecurityBinary     = "/usr/bin/security"
+	macosItemNotFoundExit   = 44
+	macosMaxInteractiveLine = 3800
+	envelopeVersion         = 1
+	envelopeKeyBytes        = 32
+	envelopeKeyPrefix       = "v1:"
 )
 
+// ErrKeyringUnavailable reports that the operating system keyring cannot be reached.
 var ErrKeyringUnavailable = errors.New("OS keyring is unavailable")
 
+// Keyring stores small secrets in the operating system's credential store.
 type Keyring interface {
 	Load(service, account string) ([]byte, bool, error)
 	Save(service, account string, secret []byte) error
 	Delete(service, account string) error
 }
 
+// Store keeps one session per environment, readable only by the operator.
 type Store struct {
 	Dir     string
 	Keyring Keyring
 	Service string
 }
 
+// NewStore returns a store rooted at dir, using the platform keyring unless
+// OCTOGEE_FLEET_TOKEN_STORE is set to "file".
+func NewStore(dir string, getenv func(string) string) Store {
+	return Store{
+		Dir:     dir,
+		Keyring: newKeyring(runtime.GOOS, exec.LookPath, getenv, runCommand),
+	}
+}
+
+// StateDir returns where sessions live.
 func StateDir(getenv func(string) string) (string, error) {
 	if dir := getenv("XDG_STATE_HOME"); dir != "" {
 		return filepath.Join(dir, "octogee-fleet"), nil
@@ -58,132 +79,238 @@ func (s Store) serviceName() string {
 	return defaultKeyringService
 }
 
-func (s Store) resolveKeyring() Keyring {
-	if s.Keyring != nil {
-		return s.Keyring
-	}
-	if strings.EqualFold(os.Getenv("OCTOGEE_FLEET_TOKEN_STORE"), "file") {
-		return nil
-	}
-	if isTempPath(s.Dir) {
-		return nil
-	}
-	return platformKeyring(runtime.GOOS, exec.LookPath, os.Getenv, runCommand)
+func (s Store) aad(environment string) []byte {
+	return []byte(s.serviceName() + "\x00" + environment)
 }
 
+type encryptedEnvelope struct {
+	Version    int    `json:"v"`
+	Encrypted  bool   `json:"encrypted"`
+	Nonce      string `json:"nonce"`
+	Ciphertext string `json:"ciphertext"`
+}
+
+// Load returns the environment's session, if there is one.
 func (s Store) Load(environment string) (Session, bool, error) {
 	if err := validateEnvironment(environment); err != nil {
 		return Session{}, false, err
 	}
-	if kr := s.resolveKeyring(); kr != nil {
-		data, found, err := kr.Load(s.serviceName(), environment)
-		if err == nil && found {
-			session, decodeErr := decodeSession(environment, data)
-			if decodeErr != nil {
-				return Session{}, false, decodeErr
-			}
-			return session, true, nil
-		}
-		if err != nil && !errors.Is(err, ErrKeyringUnavailable) {
-			return Session{}, false, fmt.Errorf("read the session: %w", err)
-		}
+	data, found, err := s.readFile(environment)
+	if err != nil || !found {
+		return Session{}, found, err
 	}
-	return s.loadFile(environment)
+	var probe struct {
+		Encrypted bool `json:"encrypted"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return Session{}, false, fmt.Errorf("the session for %q is unreadable: %w", environment, err)
+	}
+	if !probe.Encrypted {
+		session, err := decodeSession(environment, data)
+		if err != nil {
+			return Session{}, false, err
+		}
+		return session, true, nil
+	}
+	if s.Keyring == nil {
+		return Session{}, false, fmt.Errorf("the session for %q requires the OS keyring: %w", environment, ErrKeyringUnavailable)
+	}
+	storedKey, keyFound, err := s.Keyring.Load(s.serviceName(), environment)
+	if err != nil {
+		return Session{}, false, fmt.Errorf("read the session key: %w", err)
+	}
+	if !keyFound {
+		return Session{}, false, fmt.Errorf("the session key for %q is missing from the OS keyring", environment)
+	}
+	key, err := decodeEnvelopeKey(storedKey)
+	if err != nil {
+		return Session{}, false, fmt.Errorf("decode the session key for %q: %w", environment, err)
+	}
+	plaintext, err := decryptEnvelope(data, key, s.aad(environment))
+	if err != nil {
+		return Session{}, false, fmt.Errorf("decrypt the session for %q: %w", environment, err)
+	}
+	session, err := decodeSession(environment, plaintext)
+	if err != nil {
+		return Session{}, false, err
+	}
+	return session, true, nil
 }
 
+// Save replaces the environment's session.
 func (s Store) Save(environment string, session Session) error {
 	if err := validateEnvironment(environment); err != nil {
 		return err
 	}
-	data, err := json.Marshal(session)
+	plaintext, err := json.Marshal(session)
 	if err != nil {
 		return fmt.Errorf("encode the session: %w", err)
 	}
-	if kr := s.resolveKeyring(); kr != nil {
-		err := kr.Save(s.serviceName(), environment, data)
+	if s.Keyring != nil {
+		key := make([]byte, envelopeKeyBytes)
+		if _, err := rand.Read(key); err != nil {
+			return fmt.Errorf("generate a session key: %w", err)
+		}
+		envelopeBytes, err := encryptEnvelope(plaintext, key, s.aad(environment))
+		if err != nil {
+			return fmt.Errorf("encrypt the session: %w", err)
+		}
+		err = s.Keyring.Save(s.serviceName(), environment, encodeEnvelopeKey(key))
 		if err == nil {
-			_ = s.deleteFile(environment)
-			return nil
+			return s.saveFile(environment, envelopeBytes)
 		}
 		if !errors.Is(err, ErrKeyringUnavailable) {
-			return fmt.Errorf("write the session: %w", err)
+			return fmt.Errorf("write the session key: %w", err)
+		}
+		if delErr := s.Keyring.Delete(s.serviceName(), environment); delErr != nil && !errors.Is(delErr, ErrKeyringUnavailable) {
+			return fmt.Errorf("clear the stale session key: %w", delErr)
 		}
 	}
-	return s.saveFile(environment, data)
+	return s.saveFile(environment, plaintext)
 }
 
+// Delete forgets the environment's session.
 func (s Store) Delete(environment string) error {
 	if err := validateEnvironment(environment); err != nil {
 		return err
 	}
-	if kr := s.resolveKeyring(); kr != nil {
-		err := kr.Delete(s.serviceName(), environment)
-		if err != nil && !errors.Is(err, ErrKeyringUnavailable) {
-			return fmt.Errorf("delete the session: %w", err)
+	var keyringErr error
+	if s.Keyring != nil {
+		if err := s.Keyring.Delete(s.serviceName(), environment); err != nil && !errors.Is(err, ErrKeyringUnavailable) {
+			keyringErr = fmt.Errorf("delete the session key: %w", err)
 		}
 	}
-	return s.deleteFile(environment)
+	fileErr := s.deleteFile(environment)
+	if keyringErr != nil {
+		return keyringErr
+	}
+	return fileErr
 }
 
-func (s Store) loadFile(environment string) (Session, bool, error) {
+func encodeEnvelopeKey(key []byte) []byte {
+	return []byte(envelopeKeyPrefix + hex.EncodeToString(key))
+}
+
+func decodeEnvelopeKey(raw []byte) ([]byte, error) {
+	text := strings.TrimSpace(string(raw))
+	hexKey, ok := strings.CutPrefix(text, envelopeKeyPrefix)
+	if !ok {
+		return nil, errors.New("unsupported key format")
+	}
+	key, err := hex.DecodeString(hexKey)
+	if err != nil || len(key) != envelopeKeyBytes {
+		return nil, errors.New("invalid key length")
+	}
+	return key, nil
+}
+
+func encryptEnvelope(plaintext, key, aad []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	ciphertext := aead.Seal(nil, nonce, plaintext, aad)
+	return json.Marshal(encryptedEnvelope{
+		Version:    envelopeVersion,
+		Encrypted:  true,
+		Nonce:      base64.StdEncoding.EncodeToString(nonce),
+		Ciphertext: base64.StdEncoding.EncodeToString(ciphertext),
+	})
+}
+
+func decryptEnvelope(data, key, aad []byte) ([]byte, error) {
+	var env encryptedEnvelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		return nil, err
+	}
+	if env.Version != envelopeVersion || !env.Encrypted {
+		return nil, errors.New("unsupported session envelope")
+	}
+	nonce, err := base64.StdEncoding.DecodeString(env.Nonce)
+	if err != nil {
+		return nil, err
+	}
+	ciphertext, err := base64.StdEncoding.DecodeString(env.Ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(nonce) != aead.NonceSize() {
+		return nil, errors.New("invalid session nonce")
+	}
+	return aead.Open(nil, nonce, ciphertext, aad)
+}
+
+func (s Store) readFile(environment string) ([]byte, bool, error) {
 	if s.Dir == "" {
-		return Session{}, false, nil
+		return nil, false, nil
 	}
 	dirInfo, err := os.Lstat(s.Dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Session{}, false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return Session{}, false, fmt.Errorf("read the session directory: %w", err)
+		return nil, false, fmt.Errorf("read the session directory: %w", err)
 	}
 	if dirInfo.Mode()&os.ModeSymlink != 0 || !dirInfo.IsDir() {
-		return Session{}, false, fmt.Errorf("session directory %q is not a regular directory", s.Dir)
+		return nil, false, fmt.Errorf("session directory %q is not a regular directory", s.Dir)
 	}
 	if dirInfo.Mode().Perm()&0o077 != 0 {
-		return Session{}, false, fmt.Errorf("session directory %q has unsafe permissions %o", s.Dir, dirInfo.Mode().Perm())
+		return nil, false, fmt.Errorf("session directory %q has unsafe permissions %o", s.Dir, dirInfo.Mode().Perm())
 	}
 
 	target := s.path(environment)
 	info, err := os.Lstat(target)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Session{}, false, nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return Session{}, false, fmt.Errorf("read the session: %w", err)
+		return nil, false, fmt.Errorf("read the session: %w", err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return Session{}, false, fmt.Errorf("session file %q is not a regular file", target)
+		return nil, false, fmt.Errorf("session file %q is not a regular file", target)
 	}
 	if info.Mode().Perm()&0o077 != 0 {
-		return Session{}, false, fmt.Errorf("session file %q has unsafe permissions %o", target, info.Mode().Perm())
+		return nil, false, fmt.Errorf("session file %q has unsafe permissions %o", target, info.Mode().Perm())
 	}
 
 	file, err := os.Open(target)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Session{}, false, nil
+			return nil, false, nil
 		}
-		return Session{}, false, fmt.Errorf("read the session: %w", err)
+		return nil, false, fmt.Errorf("read the session: %w", err)
 	}
 	defer file.Close()
 
 	fdInfo, err := file.Stat()
 	if err != nil {
-		return Session{}, false, fmt.Errorf("read the session: %w", err)
+		return nil, false, fmt.Errorf("read the session: %w", err)
 	}
 	if !os.SameFile(info, fdInfo) || !fdInfo.Mode().IsRegular() || fdInfo.Mode().Perm()&0o077 != 0 {
-		return Session{}, false, fmt.Errorf("session file %q failed permission verification", target)
+		return nil, false, fmt.Errorf("session file %q failed permission verification", target)
 	}
 
 	data, err := io.ReadAll(file)
 	if err != nil {
-		return Session{}, false, fmt.Errorf("read the session: %w", err)
+		return nil, false, fmt.Errorf("read the session: %w", err)
 	}
-	session, err := decodeSession(environment, data)
-	if err != nil {
-		return Session{}, false, err
-	}
-	return session, true, nil
+	return data, true, nil
 }
 
 func (s Store) saveFile(environment string, data []byte) error {
@@ -296,35 +423,6 @@ func validateEnvironment(environment string) error {
 	return nil
 }
 
-func isTempPath(dir string) bool {
-	if dir == "" {
-		return false
-	}
-	cleanDir := filepath.Clean(dir)
-	for _, root := range []string{os.TempDir(), "/tmp"} {
-		if root == "" {
-			continue
-		}
-		if isWithinDir(cleanDir, root) {
-			return true
-		}
-		if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root {
-			if isWithinDir(cleanDir, resolved) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isWithinDir(path, root string) bool {
-	rel, err := filepath.Rel(filepath.Clean(root), path)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
-}
-
 type commandRunner func(name string, args []string, stdin []byte) (stdout, stderr []byte, exitCode int, err error)
 
 func runCommand(name string, args []string, stdin []byte) ([]byte, []byte, int, error) {
@@ -348,6 +446,18 @@ func runCommand(name string, args []string, stdin []byte) ([]byte, []byte, int, 
 	return stdout.Bytes(), stderr.Bytes(), exitCode, err
 }
 
+func newKeyring(
+	goos string,
+	lookPath func(string) (string, error),
+	getenv func(string) string,
+	run commandRunner,
+) Keyring {
+	if getenv != nil && strings.EqualFold(getenv("OCTOGEE_FLEET_TOKEN_STORE"), "file") {
+		return nil
+	}
+	return platformKeyring(goos, lookPath, getenv, run)
+}
+
 func platformKeyring(
 	goos string,
 	lookPath func(string) (string, error),
@@ -362,7 +472,7 @@ func platformKeyring(
 		}
 		return macosKeyring{binary: path, run: run}
 	case "linux":
-		if getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		if getenv == nil || getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
 			return nil
 		}
 		path, err := lookPath("secret-tool")
@@ -389,7 +499,7 @@ func (k macosKeyring) Load(service, account string) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("%w: %s", ErrKeyringUnavailable, strings.TrimSpace(string(stderr)))
 	}
 	trimmed := bytes.TrimRight(stdout, "\r\n")
-	if len(trimmed) > 0 && trimmed[0] != '{' {
+	if len(trimmed) > 0 && !bytes.HasPrefix(trimmed, []byte(envelopeKeyPrefix)) && trimmed[0] != '{' {
 		if decoded, decodeErr := hex.DecodeString(string(trimmed)); decodeErr == nil {
 			return decoded, true, nil
 		}
@@ -404,6 +514,9 @@ func (k macosKeyring) Save(service, account string, secret []byte) error {
 		strconv.Quote(account),
 		hex.EncodeToString(secret),
 	)
+	if len(script) > macosMaxInteractiveLine {
+		return fmt.Errorf("%w: secret exceeds macOS security interactive line limit", ErrKeyringUnavailable)
+	}
 	_, stderr, exitCode, err := k.run(k.binary, []string{"-i"}, []byte(script))
 	if err != nil || exitCode != 0 {
 		return fmt.Errorf("%w: %s", ErrKeyringUnavailable, strings.TrimSpace(string(stderr)))
