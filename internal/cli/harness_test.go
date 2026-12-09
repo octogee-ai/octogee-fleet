@@ -774,7 +774,11 @@ func execute(t *testing.T, fixture fleetFixture, options runOptions, argv []stri
 		options.alterBinding(&binding)
 	}
 	seedSession(t, store, fixture.environment, options.session, binding)
-	environment := map[string]string{"OCTOGEE_FLEET_CONFIG": path, "XDG_STATE_HOME": stateHome}
+	environment := map[string]string{
+		"OCTOGEE_FLEET_CONFIG":      path,
+		"XDG_STATE_HOME":            stateHome,
+		"OCTOGEE_FLEET_TOKEN_STORE": "file",
+	}
 	for name, value := range options.env {
 		environment[name] = value
 	}
