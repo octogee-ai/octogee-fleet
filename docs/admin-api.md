@@ -4,11 +4,11 @@
 
 ## Identity
 
-The bearer is an ID token from an OpenID Connect issuer the platform trusts, which today is Google. The Admin API checks its signature against the issuer's published keys, and its issuer, audience and expiry. A verified email on the platform's operator list holds the operator role. There are no other operator credentials. `octogee-fleet` reads only the token's expiry, to decide when to renew it.
+The bearer is an ID token from an OpenID Connect issuer the platform trusts, which today is Google, or a short-lived operator JWT signed for the deployment's `FLEET_OPERATOR_TOKEN_AUDIENCE`. The Admin API checks its signature, issuer, audience and expiry. A verified email on the platform's operator list holds the operator role. `octogee-fleet` reads only a JWT token's `exp` claim to proactively refresh it within one minute of expiry, and evicts its cached bearer on `401`.
 
 ## Errors
 
-A failed request returns a non-2xx status with `{"error": "<message>"}`, and a machine-readable `code` where the route has one. A refusal may also carry a `reasonCode` that narrows the `code`. `401` means the token is missing, expired or not from a trusted issuer. `403` means the identity may not do this, such as one without the operator role. `octogee-fleet` prints the status, `code` and `reasonCode` with the message.
+A failed request returns a non-2xx status with `{"error": "<message>"}`, and a machine-readable `code` where the route has one. A refusal may also carry a `reasonCode` that narrows the `code`. `401` means the token is missing, expired or not from a trusted issuer. `403` means the identity may not do this, such as one without the operator role. `429` means the caller exceeded the Admin API rate limit. `octogee-fleet` prints the status, `code` and `reasonCode` with the message.
 
 ## Mutations
 
@@ -180,7 +180,7 @@ With `follow=false`, the Admin API reads the window's history before it writes a
 
 ## `POST /users`
 
-Takes `{"name": "<name>", "email": "<address>"}`. Returns `201 {"userId": "<id>", "operationId": "<id>"}`. `400` means the name or email is malformed. `409` means either is taken. `501` means this platform has no user account backend.
+Takes `{"name": "<name>", "email": "<address>"}`. Returns `201 {"userId": "<id>", "operationId": "<id>"}`. `400` means the name or email is malformed. `409` means either is taken. `501` means this platform has no user account backend. `503` (`agent_store_capacity_exhausted`) means no active PostgreSQL agent-store cell has capacity to admit another user.
 
 ## `POST /users/<id>/one-time-passwords`
 
