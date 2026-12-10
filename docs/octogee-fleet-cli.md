@@ -21,8 +21,8 @@ The platform runs OpenClaw gateways for its users:
 ## How every command behaves
 
 - **`--env=<name>` is required.** Names come from the operator's configuration; none are built in.
-- **The Admin API is the only boundary.** `octogee-fleet` needs no database, cluster or cloud credentials, and starts no process except an environment's `tokenCommand`.
-- **Every request carries an operator bearer token.** Fleet obtains it through OpenID Connect sign-in or runs the environment's `tokenCommand`. Fleet renews expired OpenID Connect sessions. The Admin API verifies the token.
+- **The Admin API is the only boundary.** `octogee-fleet` needs no database, cluster or cloud credentials, and starts no process except an environment's `tokenCommand` or the OS keyring helper (`/usr/bin/security` on macOS, `secret-tool` on Linux, unless `OCTOGEE_FLEET_TOKEN_STORE=file`).
+- **Every request carries an operator bearer token.** Fleet obtains it through OpenID Connect sign-in (storing the session envelope-encrypted with AES-256-GCM under a key in the OS keyring when available) or runs the environment's `tokenCommand`. Fleet inspects JWT `exp` claims to refresh expiring bearers automatically (with a one-minute skew) and evicts cached tokens on `401`. The Admin API verifies the token.
 - **Reads come first, then at most one mutating request, or one dry run of it.** A token the Admin API rejects stops the command before any mutation.
 - **Mechanism, not policy.** Users move one at a time with `user migrate`. `octogee-fleet` does not decide when to add or retire shared gateways, when to rebalance users, or when to wake or idle an isolated gateway, and it has no commands for automated or advanced recovery of a gateway stuck mid-move; those belong to whatever you run on top of the platform. The one repair it has is `user restore-serving`, for a user a failed move left quiescing.
 - **Dry run by default.** Without `--apply`, a mutating command prints the request it would send, then sends it to the Admin API marked `dryRun=true`. The Admin API runs the checks it makes before admitting the change and answers with what it would do, or with the refusal `--apply` would get. Nothing is changed, and a refusal exits non-zero. A bare `--apply` sends the request for real.
@@ -49,8 +49,8 @@ These talk to the environment's OIDC issuer, not the Admin API.
 
 | Command | What it does | Request |
 | --- | --- | --- |
-| `login` | Signs in with the device authorization grant and keeps the session for this environment | The issuer's device and token endpoints |
-| `logout` | Forgets this environment's session | None |
+| `login` | Signs in with the device authorization grant and keeps the session for this environment (AES-256-GCM envelope-encrypted with the OS keyring when available) | The issuer's device and token endpoints |
+| `logout` | Forgets this environment's session and removes its key from the OS keyring | None |
 
 ## Gateway commands
 

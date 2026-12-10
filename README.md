@@ -85,11 +85,13 @@ Then sign in:
 octogee-fleet --env=staging login
 ```
 
-`octogee-fleet` prints a URL and a code, and you approve the sign-in in any browser. `octogee-fleet` keeps the session in `$XDG_STATE_HOME/octogee-fleet/<environment>.json` or `~/.local/state/octogee-fleet/<environment>.json`, readable only by you, and renews it when it expires. Other issuers that offer the OAuth device authorization grant can be added to the platform later. A session belongs to the issuer, client and Admin API origin it was made for, so changing any of them asks you to sign in again.
+`octogee-fleet` prints a URL and a code, and you approve the sign-in in any browser. `octogee-fleet` keeps the session in `$XDG_STATE_HOME/octogee-fleet/<environment>.json` or `~/.local/state/octogee-fleet/<environment>.json` with owner-only permissions (`0600` inside a `0700` directory), envelope-encrypted with AES-256-GCM under a 256-bit key stored in the operating system keyring when available (`/usr/bin/security` on macOS Keychain, or `secret-tool` on Linux with `DBUS_SESSION_BUS_ADDRESS`; set `OCTOGEE_FLEET_TOKEN_STORE=file` to disable keyring encryption on headless systems). It checks the token's expiry, renews it automatically within a minute of expiring, and evicts a cached bearer on `401`. Other issuers that offer the OAuth device authorization grant can be added to the platform later. A session belongs to the issuer, client and Admin API origin it was made for, so changing any of them asks you to sign in again.
 
 ```bash
 octogee-fleet --env=staging logout
 ```
+
+`logout` deletes both the session file and its keyring entry.
 
 The `oidc` block takes these fields:
 
@@ -102,8 +104,9 @@ The `oidc` block takes these fields:
 
 Automation can supply the operator's bearer through
 `"tokenCommand": ["program", "arg"]`. Replace `oidc` with this setting and Fleet
-runs the command from the configuration file's directory. The Admin API
-validates the token it prints.
+runs the command from the configuration file's directory, automatically re-running
+it when a returned JWT bearer approaches its `exp` claim (one-minute skew) or is
+rejected with `401`. The Admin API validates the token it prints.
 
 ## Use
 
