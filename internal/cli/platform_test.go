@@ -145,3 +145,18 @@ func TestLogsColourTheSeverityOnATerminal(t *testing.T) {
 func TestLogsRefusesAnUnknownFormat(t *testing.T) {
 	expectNothingSent(t, fleet(t, "logs", "--format=xml"))
 }
+
+func TestReleaseStatusUsesPlatformAssessment(t *testing.T) {
+	run := fleet(t, "release", "status", "--sha="+sha)
+	expectRead(t, run)
+	if !run.containsRequest(adminRequest{Method: http.MethodGet, Path: "/api/admin/release-status", Query: map[string]string{"targetSourceSha": sha}}) {
+		t.Fatalf("requests %+v", run.requests)
+	}
+	expectContains(t, lineWith(t, run.stdout, "guest-a"), "home under recovery")
+	expectContains(t, fleet(t, "release", "status", "--sha="+sha, "--format=json").stdout, "gatewayReleaseAssessment")
+	expectNothingSent(t, fleet(t, "release", "status", "--sha=short"))
+	stale := fleet(t, "release", "status", "--sha="+strings.Repeat("b", 40))
+	if stale.exit == 0 {
+		t.Fatal("accepted an untargeted serving report")
+	}
+}

@@ -415,6 +415,11 @@ func (s *adminStub) serveRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"service": "gateway", "generatedAt": "2026-11-10T00:05:00Z", "builds": []map[string]any{
 			{"tag": "v42", "pushedAt": "2026-11-09T22:05:00Z", "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},
 		}})
+	case path == "release-status" && r.URL.Query().Get("targetSourceSha") == sha:
+		writeJSON(w, http.StatusOK, map[string]any{"gatewayReleaseAssessment": map[string]any{
+			"sourceSha": sha, "payloadHash": strings.Repeat("a", 64),
+			"gateways": map[string]any{"guest-a": map[string]string{"state": "blocked", "action": "none", "reason": "home under recovery"}},
+		}})
 	case path == "release-status":
 		writeJSON(w, http.StatusOK, map[string]any{"summary": map[string]any{"status": "converged", "converged": 1, "serving": 1}, "gateways": []map[string]any{{"gatewayId": "shared-a", "desiredRelease": 3, "liveRelease": 3, "observation": "converged"}}})
 	case path == "logs" && s.options.logsHang:

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -39,8 +40,9 @@ var platformCommands = []*command{
 		run:      buildsList,
 	},
 	{
-		path: words("release status"), summary: "Show release convergence across the fleet.",
-		examples: []string{""},
+		path: words("release status"), usage: "[--sha=<full-sha>]", summary: "Show release convergence across the fleet.",
+		flags:    []flagSpec{valued("sha", "<full-sha>", "Assess every non-retired gateway against this immutable release.")},
+		examples: []string{"", "--sha=<full-sha>"},
 		run:      releaseStatus,
 	},
 	{
@@ -213,7 +215,52 @@ func opsInspect(i *invocation) error {
 	return nil
 }
 
+func targetReleaseStatus(i *invocation) error {
+	target, err := fullSHA(i.value("sha"))
+	if err != nil {
+		return err
+	}
+	var response struct {
+		Assessment struct {
+			SourceSHA   string `json:"sourceSha"`
+			PayloadHash string `json:"payloadHash"`
+			Gateways    map[string]struct {
+				State  string `json:"state"`
+				Action string `json:"action"`
+				Reason string `json:"reason"`
+			} `json:"gateways"`
+		} `json:"gatewayReleaseAssessment"`
+	}
+	raw, err := i.read(admin.Path("release-status"), url.Values{"targetSourceSha": {target}}, &response)
+	if err != nil {
+		return err
+	}
+	result := response.Assessment
+	if result.SourceSHA != target || result.Gateways == nil || result.PayloadHash == "" {
+		return fmt.Errorf("fleet controller returned no assessment for %s", target)
+	}
+	if i.json {
+		return i.printJSON(raw)
+	}
+	ids := make([]string, 0, len(result.Gateways))
+	for id := range result.Gateways {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	rows := make([][]string, 0, len(ids))
+	for _, id := range ids {
+		gateway := result.Gateways[id]
+		rows = append(rows, []string{i.style.bold(id), i.style.state(gateway.State), gateway.Action, gateway.Reason})
+	}
+	i.line("Gateway target " + target)
+	i.table([]string{"gateway", "state", "action", "reason"}, rows, "no gateways")
+	return nil
+}
+
 func releaseStatus(i *invocation) error {
+	if i.has("sha") {
+		return targetReleaseStatus(i)
+	}
 	var response struct {
 		Summary struct {
 			Status    string   `json:"status"`
