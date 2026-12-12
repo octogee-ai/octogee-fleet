@@ -161,6 +161,8 @@ An audit records an operator change. Its `kind` is the mutation's kind and may b
 
 ## `GET /release-status`
 
+With `?targetSourceSha=<full-sha>`, returns `gatewayReleaseAssessment` with the resolved source SHA, payload hash and a `gateways` map. Each entry reports state, proposed action and reason for that target. This read never starts an upgrade. Omit the parameter for the serving report below.
+
 ```json
 {
   "summary": { "status": "converged", "converged": 1, "serving": 1, "blockers": [] },

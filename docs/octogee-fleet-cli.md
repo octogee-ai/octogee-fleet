@@ -117,7 +117,7 @@ A move to an isolated gateway also needs the isolated gateway image, the `vm-bri
 | `ops ls [--status=] [--limit=]` | Lists operations and audits from the journal. An audit without a kind is named by what it did. | `GET /operations` |
 | `ops inspect <operation>` | Shows one operation's fields, steps and failure reason. `ops show` is the same command. | `GET /operations/<operation>` |
 | `builds ls [--service=] [--limit=]` | Lists builds with their tag, push time and digest | `GET /builds` |
-| `release status` | Shows release convergence across the fleet | `GET /release-status` |
+| `release status [--sha=<full-sha>]` | Shows serving convergence or assesses all non-retired gateways against a specific build | `GET /release-status` |
 | `logs [--level=] [--service=] [--user=] [--migration=] [--gateway=] [--since=] [--no-follow] [--format=text\|json]` | Tails shared-gateway and VM-gateway logs together. With `--no-follow` it stops after two minutes if the Admin API has not finished, and says when older entries in the window were not read. | `GET /logs` |
 
 ## Shell commands
@@ -143,6 +143,7 @@ With `--format=json`, each read prints one JSON document on stdout:
 | `ops ls` | The Admin API's response: `{"operations", "generatedAt"}` |
 | `ops inspect` | The Admin API's response: `{"operation": operation}` |
 | `builds ls` | The Admin API's response: `{"service", "builds": [{"tag", "pushedAt", "digest"}], "generatedAt"}` |
+| `release status --sha=<full-sha>` | The platform assessment with state, action and reason per gateway. Product pin and operator exclusions are applied separately by the product. |
 | `release status` | The Admin API's response: `{"summary", "defaultGatewayId", "defaultSelection", "gateways"}` |
 | `logs` | One JSON log entry per line |
 
