@@ -56,7 +56,7 @@ var gatewayCommands = []*command{
 		run:      gatewayDesiredStatus(statusRunning),
 	},
 	{
-		path: words("gateway retire"), usage: "<gateway> [--retain-data] [--retain-service-account]", argc: 1, summary: "Retire an empty gateway.",
+		path: words("gateway retire"), usage: "<gateway> [--retain-data] [--retain-service-account]", argc: 1, summary: "Retire an empty gateway or retry its failed retirement without options.",
 		flags: []flagSpec{
 			bare("retain-data", "Keep the gateway's data instead of deleting it."),
 			bare("retain-service-account", "Keep the gateway's service account."),
@@ -263,7 +263,13 @@ func gatewayDesiredStatus(status string) func(*invocation) error {
 }
 
 func gatewayRetire(i *invocation) error {
-	gateway, err := i.gateway(i.args[0])
+	// Fleet marks a gateway retired before its worker has completed cleanup.
+	// Only the server can verify and resume a prior failed claim.
+	gateways, err := i.gateways(true)
+	if err != nil {
+		return err
+	}
+	gateway, err := findGateway(gateways, i.args[0])
 	if err != nil {
 		return err
 	}

@@ -309,3 +309,13 @@ func TestGatewayReleasesIsReadOnly(t *testing.T) {
 func TestGwIsShortForGateway(t *testing.T) {
 	expectApplied(t, fleet(t, "gw", "park", "shared-a", "--apply"), adminRequest{Method: http.MethodPatch, Path: "/api/admin/gateways/shared-a", Body: map[string]any{"desiredStatus": "paused"}})
 }
+
+func TestRetirementLookupIncludesPreviousClaims(t *testing.T) {
+	for _, action := range []string{"retire", "restart"} {
+		run := fleet(t, "gateway", action, "shared-b")
+		run.onlyDryRun(t)
+		if got := run.requests[0]; got.Path != "/api/admin/gateways" || (got.Query["all"] == "true") != (action == "retire") {
+			t.Fatalf("%s lookup: %+v", action, got)
+		}
+	}
+}
