@@ -31,6 +31,13 @@ var platformCommands = []*command{
 		run:      opsInspect,
 	},
 	{
+		path: words("ops resume"), usage: "<operation> --reason=<why>", argc: 1, mutating: true,
+		summary:  "Resume a parked operation after addressing its stall.",
+		flags:    []flagSpec{valued("reason", "<why>", "Explain why this operation can run again. Required.")},
+		examples: []string{`<operation> --reason="controller updated"`},
+		run:      opsResume,
+	},
+	{
 		path: words("builds ls"), usage: "[--service=<service>] [--limit=<n>]", summary: "List builds.",
 		flags: []flagSpec{
 			valued("service", "<service>", "The image whose builds to list; the Admin API names the ones it accepts."),
@@ -167,6 +174,34 @@ func shortDigest(digest string) string {
 		return dash(shortSHA(digest))
 	}
 	return algorithm + ":" + shortSHA(hex)
+}
+
+func opsResume(i *invocation) error {
+	reason := strings.TrimSpace(i.value("reason"))
+	if reason == "" {
+		return errors.New("ops resume requires --reason=<why>")
+	}
+	id := i.args[0]
+	var state struct {
+		Operation struct {
+			ID        string `json:"id"`
+			StallPark *struct {
+				ParkedAt  int64  `json:"parkedAt"`
+				ResumedAt *int64 `json:"resumedAt"`
+			} `json:"stallPark"`
+		} `json:"operation"`
+	}
+	if _, err := i.read(admin.Path("operations", id), nil, &state); err != nil {
+		return err
+	}
+	park := state.Operation.StallPark
+	if state.Operation.ID != id || park == nil || park.ParkedAt <= 0 || park.ResumedAt != nil {
+		return errors.New("operation is not parked")
+	}
+	return i.apply(change{
+		request: post(admin.Path("operations", id, "resume-parked"), map[string]any{"reason": reason}),
+		done:    "resume requested for operation " + id,
+	})
 }
 
 func opsInspect(i *invocation) error {

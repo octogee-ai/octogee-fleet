@@ -132,6 +132,13 @@ octogee-fleet --env=staging user migrate ada --to-isolated=standard
 
 Mutating commands are a dry run until you pass `--apply`: they print the request and the Admin API checks it without changing anything. An applied change prints what it did and the operation id to follow it with `octogee-fleet ops inspect`.
 
+After correcting the cause of a parked operation, inspect its journal entry and preview the resume. Add `--apply` to submit the request. The controller rechecks the original operation on its next attempt. Inspect it again to confirm the outcome.
+
+```bash
+octogee-fleet --env=staging ops inspect op-123
+octogee-fleet --env=staging ops resume op-123 --reason="controller updated"
+```
+
 Run `octogee-fleet help` for the command list, `octogee-fleet help <command>` or `<command> --help` for a command's flags and examples. A mistyped command or flag gets a suggestion.
 
 ### Output
