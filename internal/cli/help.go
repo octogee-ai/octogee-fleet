@@ -22,7 +22,7 @@ var groupTitles = map[string]string{
 }
 
 var (
-	nounAliases = map[string]string{"gw": "gateway"}
+	nounAliases = map[string]string{"gw": "gateway", "op": "ops"}
 	verbAliases = map[string]string{"show": "inspect"}
 )
 
@@ -126,7 +126,7 @@ func writeHelp(u ui) {
 	u.heading("Flags")
 	u.twoColumns(flagRows(append(globalFlagSpecs, bare("version", "Print the version."))))
 	u.line("")
-	u.line("Mutating commands are a dry run until you add --apply. `gw` is short for `gateway`.")
+	u.line("Mutating commands are a dry run until you add --apply. `gw` means `gateway` and `op` means `ops`.")
 	u.line("Run `octogee-fleet help <command>` for a command's flags and examples.")
 }
 

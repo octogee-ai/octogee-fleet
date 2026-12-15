@@ -119,6 +119,7 @@ type runOptions struct {
 	refuseDryRunWith int
 	appliesDryRuns   bool
 	plansNothing     bool
+	recoveryPlan     map[string]any
 	env              map[string]string
 	errorCode        string
 	errorReason      string
@@ -231,6 +232,10 @@ func (s *adminStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *adminStub) serveDryRun(w http.ResponseWriter, r *http.Request) {
 	if s.options.refuseDryRunWith != 0 {
 		writeJSON(w, s.options.refuseDryRunWith, s.refusal("gateway has a current retirement claim"))
+		return
+	}
+	if s.options.recoveryPlan != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "plans": []any{s.options.recoveryPlan}})
 		return
 	}
 	if s.options.plansNothing {
