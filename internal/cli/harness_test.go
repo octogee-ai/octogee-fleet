@@ -402,6 +402,10 @@ func (s *adminStub) serveRead(w http.ResponseWriter, r *http.Request) {
 			{"id": "op-1", "kind": "deploy", "status": "running", "createdBy": "operator@example.test", "createdAt": minutesAgo(3)},
 			{"id": "audit-1", "recordType": "audit", "what": "update gateway desired configuration", "status": "completed", "createdBy": "operator@example.test", "createdAt": minutesAgo(4)},
 		}})
+	case path == "operations/op-parked":
+		writeJSON(w, http.StatusOK, map[string]any{"operation": map[string]any{
+			"id": "op-parked", "status": "running", "stallPark": map[string]any{"parkedAt": minutesAgo(5)},
+		}})
 	case path == "operations/op-1":
 		writeJSON(w, http.StatusOK, map[string]any{"operation": map[string]any{
 			"id":        "op-1",

@@ -160,3 +160,20 @@ func TestReleaseStatusUsesPlatformAssessment(t *testing.T) {
 		t.Fatal("accepted an untargeted serving report")
 	}
 }
+
+func TestResumeParkedOperation(t *testing.T) {
+	run := fleet(t, "ops", "resume", "op-1", "--reason=controller updated", "--apply")
+	if run.exit == 0 || len(run.mutations()) != 0 {
+		t.Fatal("must refuse an operation that is not parked")
+	}
+	for _, args := range [][]string{nil, {"--reason=  "}} {
+		run := fleet(t, append([]string{"ops", "resume", "op-parked", "--apply"}, args...)...)
+		if run.exit == 0 || len(run.requests) != 0 {
+			t.Fatalf("invalid reason must not send a request: %+v", run.requests)
+		}
+	}
+	req := fleet(t, "ops", "resume", "op-parked", "--reason= controller updated ").onlyDryRun(t)
+	if req.Method != http.MethodPost || req.Path != "/api/admin/operations/op-parked/resume-parked" || req.Body["reason"] != "controller updated" {
+		t.Fatalf("unexpected resume request: %+v", req)
+	}
+}
