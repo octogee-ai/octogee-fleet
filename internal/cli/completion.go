@@ -122,6 +122,7 @@ _octogee_fleet() {
   done
   [[ ${cmdwords[0]} == help ]] && cmdwords=("${cmdwords[@]:1}")
   [[ ${cmdwords[0]} == gw ]] && cmdwords[0]=gateway
+  [[ ${cmdwords[0]} == op ]] && cmdwords[0]=ops
   [[ ${cmdwords[1]} == show ]] && cmdwords[1]=inspect
   if [[ $cur == -* ]]; then
     local flags
@@ -195,6 +196,7 @@ _octogee_fleet() {
   done
   [[ ${cmdwords[1]} == help ]] && shift cmdwords
   [[ ${cmdwords[1]} == gw ]] && cmdwords[1]=gateway
+  [[ ${cmdwords[1]} == op ]] && cmdwords[1]=ops
   [[ ${cmdwords[2]} == show ]] && cmdwords[2]=inspect
   if [[ $PREFIX == --format=* ]]; then
     compset -P '--format='

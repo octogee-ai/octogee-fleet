@@ -38,6 +38,14 @@ var platformCommands = []*command{
 		run:      opsResume,
 	},
 	{
+		path: words("ops retry-shared-rebuild"), usage: "<operation> --reason=<why>", argc: 1, mutating: true,
+		summary:  "Retry an automatic Shared rebuild after verified rollback.",
+		flags:    []flagSpec{valued("reason", "<why>", "Describe the repair for the audit journal.")},
+		required: []string{"reason"},
+		examples: []string{`<operation> --reason="source checkpoint repaired"`},
+		run:      opsRetrySharedRebuild,
+	},
+	{
 		path: words("builds ls"), usage: "[--service=<service>] [--limit=<n>]", summary: "List builds.",
 		flags: []flagSpec{
 			valued("service", "<service>", "The image whose builds to list; the Admin API names the ones it accepts."),

@@ -41,6 +41,18 @@ var gatewayCommands = []*command{
 		run:      gatewayDeploy,
 	},
 	{
+		path: words("gateway recover-source"), usage: "<gateway> --sha=<full-sha> [--paired-source-sha=<full-sha>] [--supersede-recovery=<operation>]", argc: 1,
+		summary: "Plan Shared source repair. Applying briefly interrupts every tenant on the source.",
+		flags: []flagSpec{
+			valued("sha", "<full-sha>", "Immutable build for the source."),
+			valued("paired-source-sha", "<full-sha>", "Distinct destination build with the same OpenClaw revision."),
+			valued("supersede-recovery", "<operation>", "Failed recovery to supersede after server verification."),
+		},
+		required: []string{"sha"}, mutating: true,
+		examples: []string{"shared-a --sha=<full-sha>"},
+		run:      gatewayRecoverSource,
+	},
+	{
 		path: words("gateway restart"), usage: "<gateway>", argc: 1, summary: "Restart a gateway.", mutating: true,
 		examples: []string{"shared-a", "shared-a --apply"},
 		run:      gatewayRestart,
