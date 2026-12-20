@@ -12,6 +12,7 @@ var groupTitles = map[string]string{
 	"gateway":    "Gateways",
 	"user":       "Users",
 	"sizing":     "Sizing profiles",
+	"config":     "Configuration",
 	"ops":        "Operations journal",
 	"builds":     "Builds and releases",
 	"release":    "Builds and releases",

@@ -136,6 +136,7 @@ type runOptions struct {
 	detailsPause     time.Duration
 	chatPassword     string
 	alterApplied     func(answer map[string]any)
+	alterConfig      func(cfg map[string]any)
 }
 
 type fleetRun struct {
@@ -362,6 +363,8 @@ func appliedAnswer(r *http.Request) (int, map[string]any) {
 		return http.StatusCreated, map[string]any{"userId": "u-new", "operationId": "op-recorded"}
 	case r.Method == http.MethodPut && segments[0] == "sizing-profiles":
 		return http.StatusOK, map[string]any{"name": segments[1], "operationId": "op-sizing"}
+	case len(segments) == 3 && segments[0] == "operations" && segments[2] == "cancel":
+		return http.StatusAccepted, map[string]any{"operationId": segments[1], "cancelled": true}
 	}
 	return http.StatusAccepted, map[string]any{"operationId": "op-recorded"}
 }
@@ -406,6 +409,25 @@ func (s *adminStub) serveRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"operation": map[string]any{
 			"id": "op-parked", "status": "running", "stallPark": map[string]any{"parkedAt": minutesAgo(5)},
 		}})
+	case path == "operations/op-cancelled":
+		writeJSON(w, http.StatusOK, map[string]any{"operation": map[string]any{
+			"id": "op-cancelled", "kind": "migrate-user", "status": "running", "cancellationRequestedAt": minutesAgo(2),
+		}})
+	case path == "fleet/state" && r.URL.Query().Get("sections") == "config":
+		cfg := map[string]any{
+			"sharedGatewayAutoscaling": map[string]any{"enabled": true, "buildersPerGateway": 4},
+			"sizingProfiles":           map[string]any{"default": map[string]any{"isolation": "shared"}, "standard": standardSizingProfile()},
+			"disposableGatewayIdleMs":  600000,
+		}
+		if s.options.alterConfig != nil {
+			s.options.alterConfig(cfg)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"generatedAt":              fixedNow.UnixMilli(),
+			"fleetControllerStartedAt": minutesAgo(60),
+			"sections":                 []string{"config"},
+			"config":                   cfg,
+		})
 	case path == "operations/op-1":
 		writeJSON(w, http.StatusOK, map[string]any{"operation": map[string]any{
 			"id":        "op-1",

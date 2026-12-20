@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -176,4 +177,139 @@ func TestResumeParkedOperation(t *testing.T) {
 	if req.Method != http.MethodPost || req.Path != "/api/admin/operations/op-parked/resume-parked" || req.Body["reason"] != "controller updated" {
 		t.Fatalf("unexpected resume request: %+v", req)
 	}
+}
+
+func TestOpsCancel(t *testing.T) {
+	for _, args := range [][]string{
+		{"ops", "cancel", "op-1"},
+		{"ops", "cancel", "op-1", "--reason=   "},
+		{"ops", "cancel", "op-1/extra", "--reason=abort"},
+		{"ops", "cancel", "bad id", "--reason=abort"},
+	} {
+		expectNothingSent(t, fleet(t, args...))
+	}
+
+	missing := fleet(t, "ops", "cancel", "op-missing", "--reason=abort", "--apply")
+	if missing.exit == 0 || len(missing.mutations()) != 0 {
+		t.Fatalf("expected 404 before mutation, got exit=%d mutations=%d stderr=%s", missing.exit, len(missing.mutations()), missing.stderr)
+	}
+	expectContains(t, missing.stderr, "404")
+
+	already := fleet(t, "ops", "cancel", "op-cancelled", "--reason=abort")
+	expectRead(t, already)
+	if len(already.dryRuns()) != 0 {
+		t.Fatalf("sent dry run for already-cancelled operation: %+v", already.dryRuns())
+	}
+	expectContains(t, already.stdout, "already cancelled")
+
+	offline := fleet(t, "ops", "cancel", "op-1", "--reason=abort", "--offline")
+	expectRead(t, offline)
+	if len(offline.requests) != 0 {
+		t.Fatalf("--offline sent requests: %+v", offline.requests)
+	}
+	expectContains(t, offline.stdout, "POST /api/admin/operations/op-1/cancel")
+	expectContains(t, offline.stdout, "dry run, nothing sent")
+
+	dryRun := fleet(t, "ops", "cancel", "op-1", "--reason= operator abort ")
+	expectRead(t, dryRun)
+	req := dryRun.onlyDryRun(t)
+	if req.Method != http.MethodPost || req.Path != "/api/admin/operations/op-1/cancel" || req.Body["reason"] != "operator abort" {
+		t.Fatalf("unexpected cancel dry-run request: %+v", req)
+	}
+	expectContains(t, dryRun.stdout, "dry run, nothing changed")
+
+	applied := fleet(t, "ops", "cancel", "op-1", "--reason= operator abort ", "--idempotency-key=cancel-1", "--apply")
+	if applied.exit != 0 {
+		t.Fatalf("exit %d: %s", applied.exit, applied.stderr)
+	}
+	mut := applied.mutations()[0]
+	if len(applied.mutations()) != 1 || mut.Method != http.MethodPost || mut.Path != "/api/admin/operations/op-1/cancel" || mut.Body["reason"] != "operator abort" || mut.idempotencyKey != "cancel-1" {
+		t.Fatalf("unexpected cancel mutation: %+v", mut)
+	}
+	expectContains(t, applied.stdout, "cancelled=true")
+	expectContains(t, applied.stdout, "op-1")
+	expectContains(t, applied.stdout, "ops inspect op-1")
+
+	asJSON := fleet(t, "ops", "cancel", "op-1", "--reason=operator abort", "--format=json", "--apply")
+	if asJSON.exit != 0 {
+		t.Fatalf("json exit %d: %s", asJSON.exit, asJSON.stderr)
+	}
+	var doc struct {
+		DryRun   bool `json:"dryRun"`
+		Response struct {
+			OperationID string `json:"operationId"`
+			Cancelled   bool   `json:"cancelled"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(asJSON.stdout), &doc); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, asJSON.stdout)
+	}
+	if doc.DryRun || doc.Response.OperationID != "op-1" || !doc.Response.Cancelled {
+		t.Fatalf("unexpected json doc: %+v", doc)
+	}
+
+	refused := fleetWith(t, fixture, runOptions{refuseApplyWith: http.StatusConflict, errorCode: "precondition-failed"}, "ops", "cancel", "op-1", "--reason=abort", "--apply")
+	if refused.exit == 0 {
+		t.Fatalf("expected conflict error, got stdout=%s", refused.stdout)
+	}
+	expectContains(t, refused.stderr, "409 precondition-failed")
+}
+
+func TestConfigShow(t *testing.T) {
+	for _, verb := range []string{"show", "inspect"} {
+		t.Run(verb, func(t *testing.T) {
+			run := fleet(t, "config", verb)
+			expectRead(t, run)
+			if !run.containsRequest(adminRequest{Method: http.MethodGet, Path: "/api/admin/fleet/state", Query: map[string]string{"sections": "config"}}) {
+				t.Fatalf("requests %+v", run.requests)
+			}
+			expectContains(t, run.stdout, "sharedGatewayAutoscaling")
+			expectContains(t, run.stdout, "enabled")
+			expectContains(t, run.stdout, "4")
+			expectContains(t, run.stdout, "600000ms")
+			expectContains(t, run.stdout, "default")
+			expectContains(t, run.stdout, "standard")
+			if strings.Contains(run.stdout, "defaultGatewayId") {
+				t.Fatalf("unexpected defaultGatewayId when omitted:\n%s", run.stdout)
+			}
+		})
+	}
+
+	asJSON := fleet(t, "config", "show", "--format=json")
+	expectRead(t, asJSON)
+	var doc struct {
+		Sections []string `json:"sections"`
+		Config   struct {
+			SharedGatewayAutoscaling struct {
+				Enabled            bool `json:"enabled"`
+				BuildersPerGateway int  `json:"buildersPerGateway"`
+			} `json:"sharedGatewayAutoscaling"`
+			DisposableGatewayIdleMs int64 `json:"disposableGatewayIdleMs"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(asJSON.stdout), &doc); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, asJSON.stdout)
+	}
+	if len(doc.Sections) != 1 || doc.Sections[0] != "config" || !doc.Config.SharedGatewayAutoscaling.Enabled || doc.Config.SharedGatewayAutoscaling.BuildersPerGateway != 4 || doc.Config.DisposableGatewayIdleMs != 600000 {
+		t.Fatalf("unexpected config json: %+v", doc)
+	}
+
+	withDefault := fleetWith(t, fixture, runOptions{alterConfig: func(cfg map[string]any) {
+		cfg["defaultGatewayId"] = "shared-a"
+	}}, "config", "show")
+	expectRead(t, withDefault)
+	expectContains(t, withDefault.stdout, "shared-a")
+
+	nullAuto := fleetWith(t, fixture, runOptions{alterConfig: func(cfg map[string]any) {
+		cfg["sharedGatewayAutoscaling"] = nil
+		cfg["disposableGatewayIdleMs"] = nil
+	}}, "config", "show")
+	expectRead(t, nullAuto)
+	expectContains(t, nullAuto.stdout, "unset")
+
+	malformed := fleetWith(t, fixture, runOptions{alterConfig: func(cfg map[string]any) {
+		cfg["sharedGatewayAutoscaling"] = "corrupt"
+	}}, "config", "show")
+	expectRead(t, malformed)
+	expectContains(t, malformed.stdout, "corrupt")
 }
