@@ -116,6 +116,9 @@ A move to an isolated gateway also needs the isolated gateway image, the `vm-bri
 | --- | --- | --- |
 | `ops ls [--status=] [--limit=]` | Lists operations and audits from the journal. An audit without a kind is named by what it did. | `GET /operations` |
 | `ops inspect <operation>` | Shows one operation's fields, steps and failure reason. `ops show` is the same command. | `GET /operations/<operation>` |
+| `ops resume <operation> --reason=<why>` | Resumes a parked operation after addressing its stall. | `POST /operations/<operation>/resume-parked` |
+| `ops cancel <operation> --reason=<why>` | Cancels a `migrate-user` operation that has not committed. | `POST /operations/<operation>/cancel` |
+| `config inspect` | Shows platform fleet configuration (`sharedGatewayAutoscaling`, `defaultGatewayId` when present, `disposableGatewayIdleMs`, `sizingProfiles`). `config show` is the same command. | `GET /fleet/state?sections=config` |
 | `builds ls [--service=] [--limit=]` | Lists builds with their tag, push time and digest | `GET /builds` |
 | `release status [--sha=<full-sha>]` | Shows serving convergence or assesses all non-retired gateways against a specific build | `GET /release-status` |
 | `logs [--level=] [--service=] [--user=] [--migration=] [--gateway=] [--since=] [--no-follow] [--format=text\|json]` | Tails shared-gateway and VM-gateway logs together. With `--no-follow` it stops after two minutes if the Admin API has not finished, and says when older entries in the window were not read. | `GET /logs` |
@@ -142,6 +145,7 @@ With `--format=json`, each read prints one JSON document on stdout:
 | `sizing inspect` | The Admin API's response: `{"name", "profile"}` |
 | `ops ls` | The Admin API's response: `{"operations", "generatedAt"}` |
 | `ops inspect` | The Admin API's response: `{"operation": operation}` |
+| `config inspect` | The Admin API's response: `{"generatedAt", "fleetControllerStartedAt", "sections": ["config"], "config"}` |
 | `builds ls` | The Admin API's response: `{"service", "builds": [{"tag", "pushedAt", "digest"}], "generatedAt"}` |
 | `release status --sha=<full-sha>` | The platform assessment with state, action and reason per gateway. Product pin and operator exclusions are applied separately by the product. |
 | `release status` | The Admin API's response: `{"summary", "defaultGatewayId", "defaultSelection", "gateways"}` |

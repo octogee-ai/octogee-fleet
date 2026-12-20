@@ -38,12 +38,25 @@ var platformCommands = []*command{
 		run:      opsResume,
 	},
 	{
+		path: words("ops cancel"), usage: "<operation> --reason=<why>", argc: 1, mutating: true,
+		summary:  "Cancel a migrate-user operation that has not committed.",
+		flags:    []flagSpec{valued("reason", "<why>", "Explain why this move should be cancelled. Required.")},
+		required: []string{"reason"},
+		examples: []string{`<operation> --reason="source unhealthy"`, `<operation> --reason="source unhealthy" --apply`},
+		run:      opsCancel,
+	},
+	{
 		path: words("ops retry-shared-rebuild"), usage: "<operation> --reason=<why>", argc: 1, mutating: true,
 		summary:  "Retry an automatic Shared rebuild after verified rollback.",
 		flags:    []flagSpec{valued("reason", "<why>", "Describe the repair for the audit journal.")},
 		required: []string{"reason"},
 		examples: []string{`<operation> --reason="source checkpoint repaired"`},
 		run:      opsRetrySharedRebuild,
+	},
+	{
+		path: words("config inspect"), summary: "Show platform fleet configuration.",
+		examples: []string{""},
+		run:      configInspect,
 	},
 	{
 		path: words("builds ls"), usage: "[--service=<service>] [--limit=<n>]", summary: "List builds.",
@@ -210,6 +223,110 @@ func opsResume(i *invocation) error {
 		request: post(admin.Path("operations", id, "resume-parked"), map[string]any{"reason": reason}),
 		done:    "resume requested for operation " + id,
 	})
+}
+
+func opsCancel(i *invocation) error {
+	id, reason := i.args[0], strings.TrimSpace(i.value("reason"))
+	if !recoveryOperationID.MatchString(id) || reason == "" {
+		return errors.New("expected an operation ID and a nonempty --reason")
+	}
+	if !i.has("offline") {
+		var state struct {
+			Operation struct {
+				ID                      string `json:"id"`
+				CancellationRequestedAt *int64 `json:"cancellationRequestedAt"`
+			} `json:"operation"`
+		}
+		if _, err := i.read(admin.Path("operations", id), nil, &state); err != nil {
+			return err
+		}
+		if state.Operation.CancellationRequestedAt != nil && *state.Operation.CancellationRequestedAt > 0 && !i.has("apply") {
+			return i.unchanged("operation " + id + " is already cancelled")
+		}
+	}
+	c := change{
+		request: post(admin.Path("operations", id, "cancel"), map[string]any{"reason": reason}),
+		done:    "cancellation requested for operation " + id,
+	}
+	request, data, applied, err := i.send(c)
+	if err != nil || !applied {
+		return err
+	}
+	if i.json {
+		return i.printJSON(changeDocument{Request: describeRequest(request), Response: rawJSON(data)})
+	}
+	var result struct {
+		Cancelled *bool `json:"cancelled"`
+	}
+	if json.Unmarshal(data, &result) == nil && result.Cancelled != nil {
+		c.done = fmt.Sprintf("cancellation requested for operation %s (cancelled=%t)", id, *result.Cancelled)
+	}
+	i.printResult(c, data)
+	return nil
+}
+
+func configInspect(i *invocation) error {
+	var response struct {
+		Config struct {
+			SharedGatewayAutoscaling json.RawMessage            `json:"sharedGatewayAutoscaling"`
+			SizingProfiles           map[string]json.RawMessage `json:"sizingProfiles"`
+			DefaultGatewayID         *string                    `json:"defaultGatewayId"`
+			DisposableGatewayIdleMs  *int64                     `json:"disposableGatewayIdleMs"`
+		} `json:"config"`
+	}
+	raw, err := i.read(admin.Path("fleet", "state"), url.Values{"sections": {"config"}}, &response)
+	if err != nil {
+		return err
+	}
+	if i.json {
+		return i.printJSON(raw)
+	}
+	cfg := response.Config
+	autoscaling := formatAutoscaling(cfg.SharedGatewayAutoscaling)
+	defaultGateway := ""
+	if cfg.DefaultGatewayID != nil {
+		defaultGateway = *cfg.DefaultGatewayID
+	}
+	disposableIdle := "unset"
+	if cfg.DisposableGatewayIdleMs != nil {
+		disposableIdle = fmt.Sprintf("%dms", *cfg.DisposableGatewayIdleMs)
+	}
+	profileNames := make([]string, 0, len(cfg.SizingProfiles))
+	for name := range cfg.SizingProfiles {
+		profileNames = append(profileNames, name)
+	}
+	sort.Strings(profileNames)
+
+	i.line(i.style.bold("config") + "  fleet configuration")
+	i.fields([]field{
+		{"sharedGatewayAutoscaling", autoscaling},
+		{"defaultGatewayId", defaultGateway},
+		{"disposableGatewayIdleMs", disposableIdle},
+		{"sizingProfiles", strings.Join(profileNames, ", ")},
+	})
+	return nil
+}
+
+func formatAutoscaling(raw json.RawMessage) string {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return "unset"
+	}
+	var parsed struct {
+		Enabled            *bool `json:"enabled"`
+		BuildersPerGateway *int  `json:"buildersPerGateway"`
+	}
+	if json.Unmarshal(raw, &parsed) != nil || (parsed.Enabled == nil && parsed.BuildersPerGateway == nil) {
+		return compactJSON(raw)
+	}
+	var parts []string
+	if parsed.Enabled != nil {
+		parts = append(parts, fmt.Sprintf("enabled=%t", *parsed.Enabled))
+	}
+	if parsed.BuildersPerGateway != nil {
+		parts = append(parts, fmt.Sprintf("buildersPerGateway=%d", *parsed.BuildersPerGateway))
+	}
+	return strings.Join(parts, " ")
 }
 
 func opsInspect(i *invocation) error {

@@ -101,3 +101,16 @@ func TestShowIsAnAliasForInspect(t *testing.T) {
 	}
 	expectContains(t, run.stdout, "quiesce-source")
 }
+
+func TestHelpCoversOpsCancelAndConfigShow(t *testing.T) {
+	cancelHelp := fleetWithoutEnvironment(t, "help", "ops", "cancel")
+	expectHelp(t, cancelHelp)
+	expectContains(t, cancelHelp.stdout, "ops cancel <operation> --reason=<why>")
+	expectContains(t, cancelHelp.stdout, "--apply")
+
+	for _, argv := range [][]string{{"help", "config"}, {"help", "config", "show"}, {"help", "config", "inspect"}} {
+		run := fleetWithoutEnvironment(t, argv...)
+		expectHelp(t, run)
+		expectContains(t, run.stdout, "config inspect")
+	}
+}
