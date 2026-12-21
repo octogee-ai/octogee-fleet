@@ -14,6 +14,8 @@ func TestCompletionScriptsParseInTheirShells(t *testing.T) {
 			expectHelp(t, run)
 			expectContains(t, run.stdout, "gateway")
 			expectContains(t, run.stdout, "replace-vm")
+			expectContains(t, run.stdout, "recover-missing-schedules")
+			expectContains(t, run.stdout, "confirm-empty-schedules")
 			expectContains(t, run.stdout, "idempotency-key")
 			binary, err := exec.LookPath(shell)
 			if err != nil {

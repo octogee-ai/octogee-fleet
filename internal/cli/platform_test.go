@@ -255,6 +255,90 @@ func TestOpsCancel(t *testing.T) {
 	expectContains(t, refused.stderr, "409 precondition-failed")
 }
 
+func TestOpsRecoverMissingSchedules(t *testing.T) {
+	for _, args := range [][]string{
+		{"ops", "recover-missing-schedules", "op-1", "--confirm-empty-schedules"},
+		{"ops", "recover-missing-schedules", "op-1", "--reason=   ", "--confirm-empty-schedules"},
+		{"ops", "recover-missing-schedules", "op-1", "--reason=schedules missing", "--confirm-empty-schedules=true"},
+		{"ops", "recover-missing-schedules", "op-1/extra", "--reason=schedules missing", "--confirm-empty-schedules"},
+		{"ops", "recover-missing-schedules", "bad id", "--reason=schedules missing", "--confirm-empty-schedules"},
+	} {
+		expectNothingSent(t, fleet(t, args...))
+	}
+
+	unconfirmed := fleet(t, "ops", "recover-missing-schedules", "op-1", "--reason=schedules missing", "--apply")
+	expectNothingSent(t, unconfirmed)
+	expectContains(t, unconfirmed.stderr, "--confirm-empty-schedules")
+
+	missing := fleet(t, "ops", "recover-missing-schedules", "op-missing", "--reason=schedules missing", "--confirm-empty-schedules", "--apply")
+	if missing.exit == 0 || len(missing.mutations()) != 0 {
+		t.Fatalf("expected 404 before mutation, got exit=%d mutations=%d stderr=%s", missing.exit, len(missing.mutations()), missing.stderr)
+	}
+	expectContains(t, missing.stderr, "404")
+
+	offline := fleet(t, "ops", "recover-missing-schedules", "op-1", "--reason=schedules missing", "--confirm-empty-schedules", "--offline")
+	expectRead(t, offline)
+	if len(offline.requests) != 0 {
+		t.Fatalf("--offline sent requests: %+v", offline.requests)
+	}
+	expectContains(t, offline.stdout, "POST /api/admin/operations/op-1/recover-missing-schedules")
+	expectContains(t, offline.stdout, "dry run, nothing sent")
+
+	dryRun := fleet(t, "op", "recover-missing-schedules", "op-1", "--reason= schedules missing ", "--confirm-empty-schedules")
+	expectRead(t, dryRun)
+	req := dryRun.onlyDryRun(t)
+	if req.Method != http.MethodPost || req.Path != "/api/admin/operations/op-1/recover-missing-schedules" || req.Body["reason"] != "schedules missing" || req.Body["confirmEmptySchedules"] != true {
+		t.Fatalf("unexpected recover-missing-schedules dry-run request: %+v", req)
+	}
+	expectContains(t, dryRun.stdout, "dry run, nothing changed")
+
+	applied := fleet(t, "ops", "recover-missing-schedules", "op-1", "--reason= schedules missing ", "--confirm-empty-schedules", "--idempotency-key=recover-1", "--apply")
+	if applied.exit != 0 {
+		t.Fatalf("exit %d: %s", applied.exit, applied.stderr)
+	}
+	mut := applied.mutations()[0]
+	if len(applied.mutations()) != 1 || mut.Method != http.MethodPost || mut.Path != "/api/admin/operations/op-1/recover-missing-schedules" || mut.Body["reason"] != "schedules missing" || mut.Body["confirmEmptySchedules"] != true || mut.idempotencyKey != "recover-1" {
+		t.Fatalf("unexpected recover-missing-schedules mutation: %+v", mut)
+	}
+	expectContains(t, applied.stdout, "recovered=true")
+	expectContains(t, applied.stdout, "op-1")
+	expectContains(t, applied.stdout, "ops inspect op-1")
+
+	alreadyPresent := fleetWith(t, fixture, runOptions{alterApplied: func(answer map[string]any) {
+		delete(answer, "recovered")
+		answer["alreadyPresent"] = true
+	}}, "ops", "recover-missing-schedules", "op-1", "--reason=schedules missing", "--confirm-empty-schedules", "--apply")
+	if alreadyPresent.exit != 0 {
+		t.Fatalf("alreadyPresent exit %d: %s", alreadyPresent.exit, alreadyPresent.stderr)
+	}
+	expectContains(t, alreadyPresent.stdout, "alreadyPresent=true")
+	expectContains(t, alreadyPresent.stdout, "op-1")
+
+	asJSON := fleet(t, "ops", "recover-missing-schedules", "op-1", "--reason=schedules missing", "--confirm-empty-schedules", "--format=json", "--apply")
+	if asJSON.exit != 0 {
+		t.Fatalf("json exit %d: %s", asJSON.exit, asJSON.stderr)
+	}
+	var doc struct {
+		DryRun   bool `json:"dryRun"`
+		Response struct {
+			OperationID string `json:"operationId"`
+			Recovered   bool   `json:"recovered"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(asJSON.stdout), &doc); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, asJSON.stdout)
+	}
+	if doc.DryRun || doc.Response.OperationID != "op-1" || !doc.Response.Recovered {
+		t.Fatalf("unexpected json doc: %+v", doc)
+	}
+
+	refused := fleetWith(t, fixture, runOptions{refuseApplyWith: http.StatusConflict, errorCode: "precondition-failed"}, "ops", "recover-missing-schedules", "op-1", "--reason=schedules missing", "--confirm-empty-schedules", "--apply")
+	if refused.exit == 0 {
+		t.Fatalf("expected conflict error, got stdout=%s", refused.stdout)
+	}
+	expectContains(t, refused.stderr, "409 precondition-failed")
+}
+
 func TestConfigShow(t *testing.T) {
 	for _, verb := range []string{"show", "inspect"} {
 		t.Run(verb, func(t *testing.T) {
