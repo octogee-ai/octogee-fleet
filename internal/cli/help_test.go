@@ -114,3 +114,19 @@ func TestHelpCoversOpsCancelAndConfigShow(t *testing.T) {
 		expectContains(t, run.stdout, "config inspect")
 	}
 }
+
+func TestHelpCoversOpsRecoverMissingSchedules(t *testing.T) {
+	for _, argv := range [][]string{
+		{"help", "ops", "recover-missing-schedules"},
+		{"help", "op", "recover-missing-schedules"},
+	} {
+		t.Run(strings.Join(argv, " "), func(t *testing.T) {
+			run := fleetWithoutEnvironment(t, argv...)
+			expectHelp(t, run)
+			expectContains(t, run.stdout, "ops recover-missing-schedules <operation> --reason=<why> --confirm-empty-schedules")
+			expectContains(t, run.stdout, "--confirm-empty-schedules")
+			expectContains(t, run.stdout, "--apply")
+			expectContains(t, run.stdout, "op recover-missing-schedules")
+		})
+	}
+}

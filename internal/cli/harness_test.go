@@ -365,6 +365,8 @@ func appliedAnswer(r *http.Request) (int, map[string]any) {
 		return http.StatusOK, map[string]any{"name": segments[1], "operationId": "op-sizing"}
 	case len(segments) == 3 && segments[0] == "operations" && segments[2] == "cancel":
 		return http.StatusAccepted, map[string]any{"operationId": segments[1], "cancelled": true}
+	case len(segments) == 3 && segments[0] == "operations" && segments[2] == "recover-missing-schedules":
+		return http.StatusAccepted, map[string]any{"operationId": segments[1], "recovered": true}
 	}
 	return http.StatusAccepted, map[string]any{"operationId": "op-recorded"}
 }

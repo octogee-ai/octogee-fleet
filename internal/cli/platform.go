@@ -46,6 +46,20 @@ var platformCommands = []*command{
 		run:      opsCancel,
 	},
 	{
+		path: words("ops recover-missing-schedules"), usage: "<operation> --reason=<why> --confirm-empty-schedules", argc: 1, mutating: true,
+		summary: "Recover missing schedules for an operation after confirming they are empty.",
+		flags: []flagSpec{
+			valued("reason", "<why>", "Explain why missing schedules should be recovered. Required."),
+			bare("confirm-empty-schedules", "Confirm that the operation's schedules are empty before recovering. Required."),
+		},
+		required: []string{"reason", "confirm-empty-schedules"},
+		examples: []string{
+			`<operation> --reason="schedules missing after restore" --confirm-empty-schedules`,
+			`<operation> --reason="schedules missing after restore" --confirm-empty-schedules --apply`,
+		},
+		run: opsRecoverMissingSchedules,
+	},
+	{
 		path: words("ops retry-shared-rebuild"), usage: "<operation> --reason=<why>", argc: 1, mutating: true,
 		summary:  "Retry an automatic Shared rebuild after verified rollback.",
 		flags:    []flagSpec{valued("reason", "<why>", "Describe the repair for the audit journal.")},
@@ -260,6 +274,58 @@ func opsCancel(i *invocation) error {
 	}
 	if json.Unmarshal(data, &result) == nil && result.Cancelled != nil {
 		c.done = fmt.Sprintf("cancellation requested for operation %s (cancelled=%t)", id, *result.Cancelled)
+	}
+	i.printResult(c, data)
+	return nil
+}
+
+func opsRecoverMissingSchedules(i *invocation) error {
+	id, reason := i.args[0], strings.TrimSpace(i.value("reason"))
+	if !recoveryOperationID.MatchString(id) || reason == "" {
+		return errors.New("expected an operation ID and a nonempty --reason")
+	}
+	if !i.has("confirm-empty-schedules") {
+		return errors.New("ops recover-missing-schedules requires --confirm-empty-schedules")
+	}
+	if !i.has("offline") {
+		var state struct {
+			Operation struct {
+				ID string `json:"id"`
+			} `json:"operation"`
+		}
+		if _, err := i.read(admin.Path("operations", id), nil, &state); err != nil {
+			return err
+		}
+	}
+	c := change{
+		request: post(admin.Path("operations", id, "recover-missing-schedules"), map[string]any{
+			"reason":                reason,
+			"confirmEmptySchedules": true,
+		}),
+		done: "schedule recovery requested for operation " + id,
+	}
+	request, data, applied, err := i.send(c)
+	if err != nil || !applied {
+		return err
+	}
+	if i.json {
+		return i.printJSON(changeDocument{Request: describeRequest(request), Response: rawJSON(data)})
+	}
+	var result struct {
+		Recovered      *bool `json:"recovered"`
+		AlreadyPresent *bool `json:"alreadyPresent"`
+	}
+	if json.Unmarshal(data, &result) == nil {
+		var parts []string
+		if result.Recovered != nil {
+			parts = append(parts, fmt.Sprintf("recovered=%t", *result.Recovered))
+		}
+		if result.AlreadyPresent != nil {
+			parts = append(parts, fmt.Sprintf("alreadyPresent=%t", *result.AlreadyPresent))
+		}
+		if len(parts) > 0 {
+			c.done = fmt.Sprintf("schedule recovery requested for operation %s (%s)", id, strings.Join(parts, " "))
+		}
 	}
 	i.printResult(c, data)
 	return nil

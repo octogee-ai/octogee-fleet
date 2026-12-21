@@ -14,6 +14,7 @@ var dryRun = regexp.MustCompile(`(?i)dry run`)
 var mutatingCommands = [][]string{
 	{"ops", "resume", "op-parked", "--reason=controller updated"},
 	{"ops", "cancel", "op-1", "--reason=operator abort"},
+	{"ops", "recover-missing-schedules", "op-1", "--reason=schedules missing", "--confirm-empty-schedules"},
 	{"gateway", "deploy", "shared-a", "--sha=" + sha},
 	{"gateway", "park", "shared-a"},
 	{"gateway", "add", "--id=shared-c"},

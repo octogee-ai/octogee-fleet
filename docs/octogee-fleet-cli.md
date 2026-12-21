@@ -118,6 +118,7 @@ A move to an isolated gateway also needs the isolated gateway image, the `vm-bri
 | `ops inspect <operation>` | Shows one operation's fields, steps and failure reason. `ops show` is the same command. | `GET /operations/<operation>` |
 | `ops resume <operation> --reason=<why>` | Resumes a parked operation after addressing its stall. | `POST /operations/<operation>/resume-parked` |
 | `ops cancel <operation> --reason=<why>` | Cancels a `migrate-user` operation that has not committed. | `POST /operations/<operation>/cancel` |
+| `ops recover-missing-schedules <operation> --reason=<why> --confirm-empty-schedules` | Recovers missing schedules for an operation after explicitly confirming they are empty. | `POST /operations/<operation>/recover-missing-schedules` |
 | `config inspect` | Shows platform fleet configuration (`sharedGatewayAutoscaling`, `defaultGatewayId` when present, `disposableGatewayIdleMs`, `sizingProfiles`). `config show` is the same command. | `GET /fleet/state?sections=config` |
 | `builds ls [--service=] [--limit=]` | Lists builds with their tag, push time and digest | `GET /builds` |
 | `release status [--sha=<full-sha>]` | Shows serving convergence or assesses all non-retired gateways against a specific build | `GET /release-status` |
