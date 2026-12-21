@@ -67,6 +67,8 @@ These talk to the environment's OIDC issuer, not the Admin API.
 | `gateway releases <gateway>` | Lists the gateway's releases | `GET /gateways/<gateway>/releases` |
 | `gateway rollback <gateway> --release=<n>` | Rolls the gateway back to release `n` | `POST /gateways/<gateway>/releases/<n>/rollback` |
 | `gateway replace-vm <gateway> [--force --accept-boot-data-loss]` | Replaces an isolated gateway's VM from the current image, keeping the verified home disk | `POST /gateways/<gateway>/vm/replace` |
+| `gateway quarantine-orphaned-agents <gateway> [--operation-id=<id>]` | Quarantines orphaned detached prelaunch agent directories on a running isolated gateway. Dry run previews `wouldQuarantine` on the gateway without modifying files. | `POST /isolated-gateways/<gateway>/quarantine-orphaned-agents` |
+| `gateway retire-owned <gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>]` | Retires an owned isolated gateway through its allocation lifecycle. Auto-reads owner, lease and generation from gateway metadata when omitted. | `POST /isolated-gateways/<gateway>/retire-owned` |
 
 A shared gateway stays on the build it was added on, and the Admin API refuses `gateway deploy` and `gateway rollback` on it. To move a shared gateway to a new build, add a shared gateway on that build with `gateway add --sha=`, move each user to it with `user migrate`, then retire the old gateway with `gateway retire`.
 
@@ -83,6 +85,7 @@ A shared gateway stays on the build it was added on, and the Admin API refuses `
 | `user migrate <user> --to-isolated=<sizing profile> [--sha=<full-sha>]` | Boots a new isolated gateway at the sizing profile and queues the migration. Use `--sha` to select a published Gateway release. Takes exactly one of `--to` and `--to-isolated`. Once the user has an isolated gateway, move them back to it with `--to=<gateway>`. | `POST /users/<id>/isolated-gateway` |
 | `user restore-serving <user>` | Returns a user to serving on their source gateway after a move failed and its rollback could not resume them. See [below](#returning-a-user-to-serving). | `POST /users/<id>/restore-serving` |
 | `user unassign <user>` | Removes a user's placement | `POST /users/<id>/unassign` |
+| `user release <user> [--expected-gateway=<gateway>]` | Releases an operator-managed user back to automatic fleet placement (`cowboy`), optionally fenced on the shared gateway they are serving on | `PATCH /users/<id>/placement` |
 | `user archive-home <user>` | Queues a parked computer's home snapshot and disk release after the owner has returned to Shared. Requires server-side enrollment. | `POST /users/<id>/vm/archive` |
 | `user replace-vm <user> [--force --accept-boot-data-loss]` | Replaces the VM of the user's isolated gateway | `POST /users/<id>/vm/replace` |
 | `user delete <user> [--erase-now]` | Schedules the user's deletion; `--erase-now` erases at once | `POST /users/<id>/delete` |
@@ -117,7 +120,7 @@ A move to an isolated gateway also needs the isolated gateway image, the `vm-bri
 | `ops ls [--status=] [--limit=]` | Lists operations and audits from the journal. An audit without a kind is named by what it did. | `GET /operations` |
 | `ops inspect <operation>` | Shows one operation's fields, steps and failure reason. `ops show` is the same command. | `GET /operations/<operation>` |
 | `ops resume <operation> --reason=<why>` | Resumes a parked operation after addressing its stall. | `POST /operations/<operation>/resume-parked` |
-| `ops cancel <operation> --reason=<why>` | Cancels a `migrate-user` operation that has not committed. | `POST /operations/<operation>/cancel` |
+| `ops cancel <operation> --reason=<why> [--allow-uncommitted-final]` | Cancels a `migrate-user` operation that has not committed; `--allow-uncommitted-final` cancels a stalled uncommitted final sync after server-side target verification. | `POST /operations/<operation>/cancel` |
 | `ops recover-missing-schedules <operation> --reason=<why> --confirm-empty-schedules` | Recovers missing schedules for an operation after explicitly confirming they are empty. | `POST /operations/<operation>/recover-missing-schedules` |
 | `config inspect` | Shows platform fleet configuration (`sharedGatewayAutoscaling`, `defaultGatewayId` when present, `disposableGatewayIdleMs`, `sizingProfiles`). `config show` is the same command. | `GET /fleet/state?sections=config` |
 | `builds ls [--service=] [--limit=]` | Lists builds with their tag, push time and digest | `GET /builds` |

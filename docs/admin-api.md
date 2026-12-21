@@ -53,12 +53,13 @@ A dry run of `PATCH /gateways/<gateway>` also makes the checks the change makes 
     "openclawVersion": "2026.11.1",
     "mountedUsers": ["ada"],
     "lastHeartbeatAt": "2026-11-10T00:00:00.000Z",
-    "ownerId": null
+    "ownerId": null,
+    "disposableRuntime": null
   }]
 }
 ```
 
-`gatewayClass` is `shared` or `isolated`. An isolated gateway names its `ownerId`. `imageTag` and `openclawVersion` are what the gateway last reported, so a paused gateway shows the image it last ran, not the release it starts with when it resumes; `GET /gateways/<gateway>/releases` names that one. A summary also carries `lastError` (`{"slug", "message", "at"}`) and `podDiagnostics` when the platform has them:
+`gatewayClass` is `shared` or `isolated`. An isolated gateway names its `ownerId`, and when allocated as a disposable builder runtime also carries `disposableRuntime` (`{"ownerUid", "generation", "leaseId"}`). `imageTag` and `openclawVersion` are what the gateway last reported, so a paused gateway shows the image it last ran, not the release it starts with when it resumes; `GET /gateways/<gateway>/releases` names that one. A summary also carries `lastError` (`{"slug", "message", "at"}`) and `podDiagnostics` when the platform has them:
 
 ```json
 {
@@ -324,3 +325,44 @@ A dry run answers with one plan whose `kind` is `set-sizing-profile`, whose `pre
 | `400` | `sizing-profile-invalid` | The body is not a profile of the shape above. |
 | `400` | `sizing-profile-no-vm` | An isolated profile has no `machineType`, `provisioningModel` or `bootDisk`. |
 | `409` | `sizing-tier-conflict` | Another isolated profile at the same tier has different VM settings. The response names the tier in `sizingTier` and the other profiles in `sizingProfiles`. |
+
+## `POST /isolated-gateways/<gateway>/quarantine-orphaned-agents`
+
+Takes `{}` or `{"operationId": "<id>"}` where `operationId` matches `^[A-Za-z0-9_-]{1,128}$`. Quarantines orphaned detached prelaunch agent directories on a running isolated GCE VM gateway whose owner is serving on Shared with no active assignments or fences on the isolated gateway.
+
+With `?dryRun=true`, the Admin API runs a read-only preview on the gateway and returns a dry-run plan whose `mutation.wouldQuarantine` lists the agent directories that would be quarantined. On apply, returns `200`:
+
+```json
+{
+  "gatewayId": "<gateway>",
+  "ownerUid": "<uid>",
+  "slug": "<slug>",
+  "operationId": "<id>",
+  "quarantined": ["octogee-<slug>-coach"],
+  "quarantineDir": ".migration-publications/<slug>/quarantined-orphaned-agents-<id>"
+}
+```
+
+## `POST /isolated-gateways/<gateway>/retire-owned`
+
+Takes `{"ownerUid": "<uid>", "generation": <n>, "reason": "<reason>"}` with optional `"leaseId": "<id>"`. Retires an owned isolated gateway through its allocation lifecycle (for example with `reason`: `operator-terminated`, `builder-returned`, `activation-failed`, or `provisioning-timeout`). Supports `?dryRun=true`. On apply, returns `200`:
+
+```json
+{ "gatewayId": "<gateway>", "operationId": "<id>", "retired": true }
+```
+
+## `POST /operations/<operation>/cancel`
+
+Takes `{"reason": "<why>"}` with optional `"allowUncommittedFinal": true` to cancel a stalled `migrate-user` operation whose final sync has not committed (verified against the target gateway by the controller). Supports `?dryRun=true`. On apply, returns `202`:
+
+```json
+{ "operationId": "<operation>", "cancelled": true }
+```
+
+## `PATCH /users/<id>/placement`
+
+Takes `{"managedBy": "cowboy"}` with optional `"expectedGatewayId": "<shared-gateway>"` to release an operator-managed user back to automatic fleet placement. When `expectedGatewayId` is set, the server verifies the user is serving on that shared gateway with no pending or running operations. Supports `?dryRun=true`. On apply, returns `200`:
+
+```json
+{ "uid": "<id>", "managedBy": "cowboy", "operationId": "<audit-id>" }
+```

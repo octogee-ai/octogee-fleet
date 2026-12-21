@@ -38,12 +38,19 @@ var platformCommands = []*command{
 		run:      opsResume,
 	},
 	{
-		path: words("ops cancel"), usage: "<operation> --reason=<why>", argc: 1, mutating: true,
-		summary:  "Cancel a migrate-user operation that has not committed.",
-		flags:    []flagSpec{valued("reason", "<why>", "Explain why this move should be cancelled. Required.")},
+		path: words("ops cancel"), usage: "<operation> --reason=<why> [--allow-uncommitted-final]", argc: 1, mutating: true,
+		summary: "Cancel a migrate-user operation that has not committed.",
+		flags: []flagSpec{
+			valued("reason", "<why>", "Explain why this move should be cancelled. Required."),
+			bare("allow-uncommitted-final", "Allow cancelling a stalled move whose final sync has not committed."),
+		},
 		required: []string{"reason"},
-		examples: []string{`<operation> --reason="source unhealthy"`, `<operation> --reason="source unhealthy" --apply`},
-		run:      opsCancel,
+		examples: []string{
+			`<operation> --reason="source unhealthy"`,
+			`<operation> --reason="source unhealthy" --apply`,
+			`<operation> --reason="final sync stalled uncommitted" --allow-uncommitted-final --apply`,
+		},
+		run: opsCancel,
 	},
 	{
 		path: words("ops recover-missing-schedules"), usage: "<operation> --reason=<why> --confirm-empty-schedules", argc: 1, mutating: true,
@@ -258,8 +265,12 @@ func opsCancel(i *invocation) error {
 			return i.unchanged("operation " + id + " is already cancelled")
 		}
 	}
+	body := map[string]any{"reason": reason}
+	if i.has("allow-uncommitted-final") {
+		body["allowUncommittedFinal"] = true
+	}
 	c := change{
-		request: post(admin.Path("operations", id, "cancel"), map[string]any{"reason": reason}),
+		request: post(admin.Path("operations", id, "cancel"), body),
 		done:    "cancellation requested for operation " + id,
 	}
 	request, data, applied, err := i.send(c)

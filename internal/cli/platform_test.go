@@ -253,6 +253,32 @@ func TestOpsCancel(t *testing.T) {
 		t.Fatalf("expected conflict error, got stdout=%s", refused.stdout)
 	}
 	expectContains(t, refused.stderr, "409 precondition-failed")
+
+	expectNothingSent(t, fleet(t, "ops", "cancel", "op-1", "--reason=abort", "--allow-uncommitted-final=true"))
+
+	forcedOffline := fleet(t, "ops", "cancel", "op-1", "--reason=final sync stalled", "--allow-uncommitted-final", "--offline")
+	expectRead(t, forcedOffline)
+	if len(forcedOffline.requests) != 0 {
+		t.Fatalf("--offline sent requests: %+v", forcedOffline.requests)
+	}
+	expectContains(t, forcedOffline.stdout, `"allowUncommittedFinal": true`)
+
+	forcedDryRun := fleet(t, "ops", "cancel", "op-1", "--reason=final sync stalled", "--allow-uncommitted-final")
+	expectRead(t, forcedDryRun)
+	forcedReq := forcedDryRun.onlyDryRun(t)
+	if forcedReq.Method != http.MethodPost || forcedReq.Path != "/api/admin/operations/op-1/cancel" || forcedReq.Body["reason"] != "final sync stalled" || forcedReq.Body["allowUncommittedFinal"] != true {
+		t.Fatalf("unexpected forced cancel dry-run request: %+v", forcedReq)
+	}
+	expectContains(t, forcedDryRun.stdout, "forced: yes")
+
+	forcedApplied := fleet(t, "ops", "cancel", "op-1", "--reason=final sync stalled", "--allow-uncommitted-final", "--apply")
+	if forcedApplied.exit != 0 {
+		t.Fatalf("forced apply exit %d: %s", forcedApplied.exit, forcedApplied.stderr)
+	}
+	forcedMut := forcedApplied.mutations()[0]
+	if len(forcedApplied.mutations()) != 1 || forcedMut.Body["reason"] != "final sync stalled" || forcedMut.Body["allowUncommittedFinal"] != true {
+		t.Fatalf("unexpected forced cancel mutation: %+v", forcedMut)
+	}
 }
 
 func TestOpsRecoverMissingSchedules(t *testing.T) {

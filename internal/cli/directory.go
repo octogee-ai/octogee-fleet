@@ -42,6 +42,11 @@ type gatewaySummary struct {
 	PodDiagnostics lenient[struct {
 		Pods []podDiagnostic `json:"pods"`
 	}] `json:"podDiagnostics"`
+	DisposableRuntime lenient[*struct {
+		OwnerUID   string `json:"ownerUid"`
+		Generation int    `json:"generation"`
+		LeaseID    string `json:"leaseId"`
+	}] `json:"disposableRuntime"`
 
 	record json.RawMessage
 }

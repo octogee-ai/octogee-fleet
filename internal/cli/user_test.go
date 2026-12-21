@@ -22,6 +22,8 @@ func TestUserMutations(t *testing.T) {
 		{[]string{"user", "migrate", "ada", "--to-isolated=standard"}, adminRequest{Method: http.MethodPost, Path: prefix + "u-ada/isolated-gateway", Body: map[string]any{"sizingProfile": "standard"}}},
 		{[]string{"user", "restore-serving", "ada"}, adminRequest{Method: http.MethodPost, Path: prefix + "u-ada/restore-serving"}},
 		{[]string{"user", "unassign", "ada"}, adminRequest{Method: http.MethodPost, Path: prefix + "u-ada/unassign"}},
+		{[]string{"user", "release", "ada"}, adminRequest{Method: http.MethodPatch, Path: prefix + "u-ada/placement", Body: map[string]any{"managedBy": "cowboy"}}},
+		{[]string{"user", "release", "ada", "--expected-gateway=shared-a"}, adminRequest{Method: http.MethodPatch, Path: prefix + "u-ada/placement", Body: map[string]any{"managedBy": "cowboy", "expectedGatewayId": "shared-a"}}},
 		{[]string{"user", "replace-vm", "grace"}, adminRequest{Method: http.MethodPost, Path: prefix + "u-grace/vm/replace", Body: map[string]any{}}},
 		{[]string{"user", "archive-home", "ada"}, adminRequest{Method: http.MethodPost, Path: prefix + "u-ada/vm/archive", Body: map[string]any{}}},
 		{[]string{"user", "delete", "alan"}, adminRequest{Method: http.MethodPost, Path: prefix + "u-alan/delete", Body: map[string]any{"eraseNow": false}}},
@@ -557,4 +559,43 @@ func TestIssuePasswordsFailsWithoutPrintingAnUnreadableReply(t *testing.T) {
 		t.Fatalf("expected a failure, got:\n%s", run.stdout)
 	}
 	expectContains(t, run.stderr, "run this command again")
+}
+
+func TestUserRelease(t *testing.T) {
+	expectNothingSent(t, fleet(t, "user", "release", "ada", "--expected-gateway=   "))
+	expectRefused(t, fleet(t, "user", "release", "nobody", "--apply"))
+	expectRefused(t, fleet(t, "user", "release", "ada", "--expected-gateway=nowhere", "--apply"))
+
+	isolatedExpected := fleet(t, "user", "release", "ada", "--expected-gateway=iso-grace", "--apply")
+	expectRefused(t, isolatedExpected)
+	expectContains(t, isolatedExpected.stderr, "must be a shared gateway")
+
+	dryRun := fleet(t, "user", "release", "ada", "--expected-gateway=shared-a")
+	expectRead(t, dryRun)
+	req := dryRun.onlyDryRun(t)
+	if req.Method != http.MethodPatch || req.Path != "/api/admin/users/u-ada/placement" || !reflect.DeepEqual(req.Body, map[string]any{"managedBy": "cowboy", "expectedGatewayId": "shared-a"}) {
+		t.Fatalf("unexpected dry-run request: %+v", req)
+	}
+	expectContains(t, dryRun.stdout, "dry run, nothing changed")
+
+	applied := fleet(t, "user", "release", "ada", "--expected-gateway=shared-a", "--apply")
+	expectApplied(t, applied, adminRequest{
+		Method: http.MethodPatch,
+		Path:   "/api/admin/users/u-ada/placement",
+		Body:   map[string]any{"managedBy": "cowboy", "expectedGatewayId": "shared-a"},
+	})
+	expectContains(t, applied.stdout, "applied: ada released to automatic fleet placement on shared-a")
+	expectContains(t, applied.stdout, "operation audit-release")
+
+	asJSON := fleet(t, "user", "release", "ada", "--format=json", "--apply")
+	doc := decodeJSON(t, asJSON)
+	if doc["dryRun"] != false || doc["response"].(map[string]any)["managedBy"] != "cowboy" {
+		t.Fatalf("unexpected json doc: %+v", doc)
+	}
+
+	refused := fleetWith(t, fixture, runOptions{refuseApplyWith: http.StatusConflict, errorCode: "precondition-failed", errorReason: "assignment-changed"}, "user", "release", "ada", "--expected-gateway=shared-a", "--apply")
+	if refused.exit == 0 {
+		t.Fatalf("expected conflict error, got stdout=%s", refused.stdout)
+	}
+	expectContains(t, refused.stderr, "409 precondition-failed, reason assignment-changed")
 }

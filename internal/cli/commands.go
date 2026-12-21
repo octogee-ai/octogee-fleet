@@ -97,8 +97,10 @@ func (i *invocation) has(name string) bool {
 func (i *invocation) value(name string) string { return i.flags[name].value }
 
 var (
-	fullSHAPattern   = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	gatewayIDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+	fullSHAPattern           = regexp.MustCompile(`^[a-f0-9]{40}$`)
+	gatewayIDPattern         = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$`)
+	isolatedGatewayIDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+	quarantineOpIDPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
 
 func fullSHA(value string) (string, error) {
