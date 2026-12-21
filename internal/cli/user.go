@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/octogee-ai/octogee-fleet/internal/admin"
@@ -67,6 +68,16 @@ var userCommands = []*command{
 		path: words("user unassign"), usage: "<user>", argc: 1, summary: "Remove a user's placement.", mutating: true,
 		examples: []string{"ada"},
 		run:      userUnassign,
+	},
+	{
+		path: words("user release"), usage: "<user> [--expected-gateway=<gateway>]", argc: 1,
+		summary: "Release an operator-managed user back to automatic fleet placement (cowboy).",
+		flags: []flagSpec{
+			valued("expected-gateway", "<gateway>", "Only release if the user is serving on this shared gateway with no operation in flight."),
+		},
+		mutating: true,
+		examples: []string{"ada", "ada --apply", "ada --expected-gateway=shared-a --apply"},
+		run:      userRelease,
 	},
 	{
 		path: words("user archive-home"), usage: "<user>", argc: 1, summary: "Archive an eligible parked computer's home and release its provisioned disks.", mutating: true,
@@ -459,6 +470,34 @@ func userUnassign(i *invocation) error {
 		done += " from " + user.AssignedGatewayID
 	}
 	return i.apply(change{request: post(admin.Path("users", user.ID, "unassign"), nil), done: done})
+}
+
+func userRelease(i *invocation) error {
+	expected := strings.TrimSpace(i.value("expected-gateway"))
+	if i.has("expected-gateway") && expected == "" {
+		return errors.New("--expected-gateway must not be empty")
+	}
+	user, err := i.namedUser()
+	if err != nil {
+		return err
+	}
+	body := map[string]any{"managedBy": "cowboy"}
+	done := user.Name + " released to automatic fleet placement"
+	if expected != "" {
+		gateway, err := i.gateway(expected)
+		if err != nil {
+			return err
+		}
+		if gateway.isolated() {
+			return fmt.Errorf("gateway %q is isolated; --expected-gateway must be a shared gateway", gateway.GatewayID)
+		}
+		body["expectedGatewayId"] = gateway.GatewayID
+		done += " on " + gateway.GatewayID
+	}
+	return i.apply(change{
+		request: admin.Request{Method: http.MethodPatch, Path: admin.Path("users", user.ID, "placement"), Body: body},
+		done:    done,
+	})
 }
 
 func userArchiveHome(i *invocation) error {

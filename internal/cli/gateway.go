@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -95,6 +96,30 @@ var gatewayCommands = []*command{
 		mutating: true,
 		examples: []string{"iso-ada", "iso-ada --force --accept-boot-data-loss --apply"},
 		run:      gatewayReplaceVM,
+	},
+	{
+		path: words("gateway quarantine-orphaned-agents"), usage: "<gateway> [--operation-id=<id>]", argc: 1,
+		summary: "Quarantine orphaned prelaunch agent directories on an isolated gateway.",
+		flags: []flagSpec{
+			valued("operation-id", "<id>", "Operation ID for the quarantine directory and audit record. Generated when omitted."),
+		},
+		mutating: true,
+		examples: []string{"iso-ada", "iso-ada --operation-id=quarantine-1 --apply"},
+		run:      gatewayQuarantineOrphanedAgents,
+	},
+	{
+		path: words("gateway retire-owned"), usage: "<gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>]", argc: 1,
+		summary: "Retire an owned isolated gateway through its allocation lifecycle.",
+		flags: []flagSpec{
+			valued("reason", "<why>", "Placement retirement reason (e.g. operator-terminated, builder-returned, activation-failed). Required."),
+			valued("owner", "<uid>", "Owner UID of the isolated gateway. Auto-detected from gateway metadata when omitted."),
+			valued("lease-id", "<id>", "Allocation lease ID. Auto-detected from gateway metadata when omitted."),
+			valued("generation", "<n>", "Allocation generation (positive integer). Auto-detected from gateway metadata when omitted."),
+		},
+		required: []string{"reason"},
+		mutating: true,
+		examples: []string{"iso-ada --reason=operator-terminated", "iso-ada --reason=operator-terminated --apply"},
+		run:      gatewayRetireOwned,
 	},
 }
 
@@ -351,4 +376,152 @@ func gatewayReplaceVM(i *invocation) error {
 		return err
 	}
 	return i.replaceVM(admin.Path("gateways", gateway.GatewayID, "vm", "replace"), "VM replacement for "+gateway.GatewayID+" queued")
+}
+
+func gatewayQuarantineOrphanedAgents(i *invocation) error {
+	id := i.args[0]
+	if !isolatedGatewayIDPattern.MatchString(id) {
+		return fmt.Errorf("gateway id must be a lowercase DNS-safe id of 1 to 63 characters, got %q", id)
+	}
+	body := map[string]any{}
+	if i.has("operation-id") {
+		opID := strings.TrimSpace(i.value("operation-id"))
+		if !quarantineOpIDPattern.MatchString(opID) {
+			return fmt.Errorf("--operation-id must be 1 to 128 letters, digits, hyphens or underscores, got %q", i.value("operation-id"))
+		}
+		body["operationId"] = opID
+	}
+	if !i.has("offline") {
+		gateway, err := i.gateway(id)
+		if err != nil {
+			return err
+		}
+		if !gateway.isolated() {
+			return fmt.Errorf("gateway %q is not an isolated gateway", gateway.GatewayID)
+		}
+	}
+	c := change{
+		request: post(admin.Path("isolated-gateways", id, "quarantine-orphaned-agents"), body),
+		done:    "orphaned agents quarantined on " + id,
+	}
+	request, data, applied, err := i.send(c)
+	if err != nil || !applied {
+		return err
+	}
+	if i.json {
+		return i.printJSON(changeDocument{Request: describeRequest(request), Response: rawJSON(data)})
+	}
+	var result struct {
+		Quarantined   *[]string `json:"quarantined"`
+		QuarantineDir string    `json:"quarantineDir"`
+	}
+	if json.Unmarshal(data, &result) == nil {
+		var parts []string
+		if result.Quarantined != nil {
+			if len(*result.Quarantined) == 0 {
+				parts = append(parts, "quarantined=none")
+			} else {
+				parts = append(parts, "quarantined="+strings.Join(*result.Quarantined, ","))
+			}
+		}
+		if result.QuarantineDir != "" {
+			parts = append(parts, "quarantineDir="+result.QuarantineDir)
+		}
+		if len(parts) > 0 {
+			c.done = fmt.Sprintf("orphaned agents quarantined on %s (%s)", id, strings.Join(parts, " "))
+		}
+	}
+	i.printResult(c, data)
+	return nil
+}
+
+func gatewayRetireOwned(i *invocation) error {
+	id := i.args[0]
+	if !isolatedGatewayIDPattern.MatchString(id) {
+		return fmt.Errorf("gateway id must be a lowercase DNS-safe id of 1 to 63 characters, got %q", id)
+	}
+	reason := strings.TrimSpace(i.value("reason"))
+	if reason == "" {
+		return errors.New("gateway retire-owned requires a nonempty --reason")
+	}
+	ownerUID := strings.TrimSpace(i.value("owner"))
+	if i.has("owner") && ownerUID == "" {
+		return errors.New("--owner must not be empty")
+	}
+	leaseID := strings.TrimSpace(i.value("lease-id"))
+	if i.has("lease-id") && leaseID == "" {
+		return errors.New("--lease-id must not be empty")
+	}
+	var generation int
+	if i.has("generation") {
+		var err error
+		generation, err = positiveInt("generation", i.value("generation"))
+		if err != nil {
+			return err
+		}
+	}
+	if i.has("offline") {
+		if ownerUID == "" || generation <= 0 {
+			return errors.New("gateway retire-owned with --offline requires --owner=<uid> and --generation=<n>")
+		}
+	} else {
+		gateways, err := i.gateways(true)
+		if err != nil {
+			return err
+		}
+		gateway, err := findGateway(gateways, id)
+		if err != nil {
+			return err
+		}
+		if !gateway.isolated() {
+			return fmt.Errorf("gateway %q is not an isolated gateway", gateway.GatewayID)
+		}
+		dr := gateway.DisposableRuntime.value
+		if ownerUID == "" {
+			if dr != nil && strings.TrimSpace(dr.OwnerUID) != "" {
+				ownerUID = strings.TrimSpace(dr.OwnerUID)
+			} else {
+				ownerUID = strings.TrimSpace(gateway.OwnerID)
+			}
+		}
+		if generation <= 0 && dr != nil && dr.Generation > 0 {
+			generation = dr.Generation
+		}
+		if leaseID == "" && dr != nil && strings.TrimSpace(dr.LeaseID) != "" {
+			leaseID = strings.TrimSpace(dr.LeaseID)
+		}
+		if ownerUID == "" {
+			return fmt.Errorf("gateway %q has no owner metadata; pass --owner=<uid>", gateway.GatewayID)
+		}
+		if generation <= 0 {
+			return fmt.Errorf("gateway %q has no allocation generation metadata; pass --generation=<n>", gateway.GatewayID)
+		}
+	}
+	body := map[string]any{
+		"ownerUid":   ownerUID,
+		"generation": generation,
+		"reason":     reason,
+	}
+	if leaseID != "" {
+		body["leaseId"] = leaseID
+	}
+	c := change{
+		request: post(admin.Path("isolated-gateways", id, "retire-owned"), body),
+		done:    fmt.Sprintf("owned isolated gateway %s retirement queued (%s)", id, reason),
+	}
+	request, data, applied, err := i.send(c)
+	if err != nil || !applied {
+		return err
+	}
+	if i.json {
+		return i.printJSON(changeDocument{Request: describeRequest(request), Response: rawJSON(data)})
+	}
+	var result struct {
+		Retired *bool `json:"retired"`
+	}
+	if json.Unmarshal(data, &result) == nil && result.Retired != nil {
+		c.done = fmt.Sprintf("owned isolated gateway %s retirement queued (%s, retired=%t)", id, reason, *result.Retired)
+	}
+	i.printResult(c, data)
+	return nil
 }

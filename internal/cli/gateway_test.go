@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -318,4 +319,163 @@ func TestRetirementLookupIncludesPreviousClaims(t *testing.T) {
 			t.Fatalf("%s lookup: %+v", action, got)
 		}
 	}
+}
+
+func TestGatewayQuarantineOrphanedAgents(t *testing.T) {
+	for _, args := range [][]string{
+		{"gateway", "quarantine-orphaned-agents", "Not_Safe"},
+		{"gateway", "quarantine-orphaned-agents", "iso-grace", "--operation-id=bad/id"},
+		{"gateway", "quarantine-orphaned-agents", "iso-grace", "--operation-id=   "},
+	} {
+		expectNothingSent(t, fleet(t, args...))
+	}
+
+	shared := fleet(t, "gateway", "quarantine-orphaned-agents", "shared-a", "--apply")
+	expectRefused(t, shared)
+	expectContains(t, shared.stderr, "not an isolated gateway")
+
+	offline := fleet(t, "gateway", "quarantine-orphaned-agents", "iso-grace", "--operation-id=op-q-1", "--offline")
+	expectRead(t, offline)
+	if len(offline.requests) != 0 {
+		t.Fatalf("--offline sent requests: %+v", offline.requests)
+	}
+	expectContains(t, offline.stdout, "POST /api/admin/isolated-gateways/iso-grace/quarantine-orphaned-agents")
+	expectContains(t, offline.stdout, `"operationId": "op-q-1"`)
+	expectContains(t, offline.stdout, "dry run, nothing sent")
+
+	dryRun := fleet(t, "gw", "quarantine-orphaned-agents", "iso-grace")
+	expectRead(t, dryRun)
+	req := dryRun.onlyDryRun(t)
+	if req.Method != http.MethodPost || req.Path != "/api/admin/isolated-gateways/iso-grace/quarantine-orphaned-agents" || !reflect.DeepEqual(req.Body, map[string]any{}) {
+		t.Fatalf("unexpected dry-run request: %+v", req)
+	}
+	expectContains(t, dryRun.stdout, "would quarantine:")
+	expectContains(t, dryRun.stdout, "octogee-grace-coach")
+	expectContains(t, dryRun.stdout, "dry run, nothing changed")
+
+	dryRunJSON := fleet(t, "gateway", "quarantine-orphaned-agents", "iso-grace", "--format=json")
+	doc := decodeJSON(t, dryRunJSON)
+	if doc["dryRun"] != true || doc["checked"] != true {
+		t.Fatalf("unexpected dry-run json: %+v", doc)
+	}
+	expectContains(t, dryRunJSON.stdout, "octogee-grace-coach")
+
+	applied := fleet(t, "gateway", "quarantine-orphaned-agents", "iso-grace", "--operation-id=op-q-2", "--idempotency-key=q-1", "--apply")
+	if applied.exit != 0 {
+		t.Fatalf("exit %d: %s", applied.exit, applied.stderr)
+	}
+	mut := applied.mutations()[0]
+	if len(applied.mutations()) != 1 || mut.Method != http.MethodPost || mut.Path != "/api/admin/isolated-gateways/iso-grace/quarantine-orphaned-agents" || !reflect.DeepEqual(mut.Body, map[string]any{"operationId": "op-q-2"}) || mut.idempotencyKey != "q-1" {
+		t.Fatalf("unexpected mutation: %+v", mut)
+	}
+	expectContains(t, applied.stdout, "quarantined=octogee-grace-coach")
+	expectContains(t, applied.stdout, "quarantineDir=.migration-publications/grace/quarantined-orphaned-agents-op-quarantine")
+	expectContains(t, applied.stdout, "ops inspect op-quarantine")
+
+	asJSON := fleet(t, "gateway", "quarantine-orphaned-agents", "iso-grace", "--format=json", "--apply")
+	var jsonDoc struct {
+		DryRun   bool `json:"dryRun"`
+		Response struct {
+			GatewayID     string   `json:"gatewayId"`
+			OperationID   string   `json:"operationId"`
+			Quarantined   []string `json:"quarantined"`
+			QuarantineDir string   `json:"quarantineDir"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(asJSON.stdout), &jsonDoc); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, asJSON.stdout)
+	}
+	if jsonDoc.DryRun || jsonDoc.Response.GatewayID != "iso-grace" || jsonDoc.Response.OperationID != "op-quarantine" || len(jsonDoc.Response.Quarantined) != 1 {
+		t.Fatalf("unexpected json doc: %+v", jsonDoc)
+	}
+
+	refused := fleetWith(t, fixture, runOptions{refuseApplyWith: http.StatusConflict}, "gateway", "quarantine-orphaned-agents", "iso-grace", "--apply")
+	if refused.exit == 0 {
+		t.Fatalf("expected conflict error, got stdout=%s", refused.stdout)
+	}
+	expectContains(t, refused.stderr, "409")
+}
+
+func TestGatewayRetireOwned(t *testing.T) {
+	for _, args := range [][]string{
+		{"gateway", "retire-owned", "iso-grace"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=   "},
+		{"gateway", "retire-owned", "Not_Safe", "--reason=operator-terminated"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--generation=0"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--generation=abc"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--lease-id=  "},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--owner=  "},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--offline"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--owner=u-grace", "--offline"},
+	} {
+		expectNothingSent(t, fleet(t, args...))
+	}
+
+	shared := fleet(t, "gateway", "retire-owned", "shared-a", "--reason=operator-terminated", "--apply")
+	expectRefused(t, shared)
+	expectContains(t, shared.stderr, "not an isolated gateway")
+
+	missingGen := fleetWith(t, fixture, runOptions{alterSummary: func(id string, summary map[string]any) {
+		if id == "iso-grace" {
+			summary["disposableRuntime"] = nil
+		}
+	}}, "gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--apply")
+	expectRefused(t, missingGen)
+	expectContains(t, missingGen.stderr, "--generation")
+
+	offline := fleet(t, "gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--owner=u-grace", "--generation=2", "--offline")
+	expectRead(t, offline)
+	if len(offline.requests) != 0 {
+		t.Fatalf("--offline sent requests: %+v", offline.requests)
+	}
+	expectContains(t, offline.stdout, "POST /api/admin/isolated-gateways/iso-grace/retire-owned")
+	expectContains(t, offline.stdout, `"ownerUid": "u-grace"`)
+	expectContains(t, offline.stdout, `"generation": 2`)
+	expectContains(t, offline.stdout, "dry run, nothing sent")
+
+	dryRun := fleet(t, "gw", "retire-owned", "iso-grace", "--reason=operator-terminated")
+	expectRead(t, dryRun)
+	if got := dryRun.requests[0]; got.Path != "/api/admin/gateways" || got.Query["all"] != "true" {
+		t.Fatalf("expected all=true gateway lookup, got %+v", got)
+	}
+	req := dryRun.onlyDryRun(t)
+	wantAuto := map[string]any{"ownerUid": "u-grace", "generation": float64(1), "leaseId": "lease-iso-grace", "reason": "operator-terminated"}
+	if req.Method != http.MethodPost || req.Path != "/api/admin/isolated-gateways/iso-grace/retire-owned" || !reflect.DeepEqual(req.Body, wantAuto) {
+		t.Fatalf("unexpected dry-run request: %+v want body %+v", req, wantAuto)
+	}
+	expectContains(t, dryRun.stdout, "dry run, nothing changed")
+
+	override := fleet(t, "gateway", "retire-owned", "iso-grace", "--reason=activation-failed", "--lease-id=lease-custom", "--generation=3", "--idempotency-key=ret-1", "--apply")
+	if override.exit != 0 {
+		t.Fatalf("exit %d: %s", override.exit, override.stderr)
+	}
+	mut := override.mutations()[0]
+	wantOverride := map[string]any{"ownerUid": "u-grace", "generation": float64(3), "leaseId": "lease-custom", "reason": "activation-failed"}
+	if len(override.mutations()) != 1 || mut.Method != http.MethodPost || mut.Path != "/api/admin/isolated-gateways/iso-grace/retire-owned" || !reflect.DeepEqual(mut.Body, wantOverride) || mut.idempotencyKey != "ret-1" {
+		t.Fatalf("unexpected mutation: %+v want body %+v", mut, wantOverride)
+	}
+	expectContains(t, override.stdout, "retired=true")
+	expectContains(t, override.stdout, "ops inspect placement-retire-u-grace-iso-grace-g1")
+
+	asJSON := fleet(t, "gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--format=json", "--apply")
+	var jsonDoc struct {
+		DryRun   bool `json:"dryRun"`
+		Response struct {
+			GatewayID   string `json:"gatewayId"`
+			OperationID string `json:"operationId"`
+			Retired     bool   `json:"retired"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal([]byte(asJSON.stdout), &jsonDoc); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, asJSON.stdout)
+	}
+	if jsonDoc.DryRun || jsonDoc.Response.GatewayID != "iso-grace" || !jsonDoc.Response.Retired || jsonDoc.Response.OperationID != "placement-retire-u-grace-iso-grace-g1" {
+		t.Fatalf("unexpected json doc: %+v", jsonDoc)
+	}
+
+	refused := fleetWith(t, fixture, runOptions{refuseApplyWith: http.StatusConflict, errorCode: "precondition-failed", errorReason: "retirement-blocked"}, "gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--apply")
+	if refused.exit == 0 {
+		t.Fatalf("expected conflict error, got stdout=%s", refused.stdout)
+	}
+	expectContains(t, refused.stderr, "409 precondition-failed, reason retirement-blocked")
 }

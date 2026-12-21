@@ -214,6 +214,7 @@ type dryRunPlan struct {
 	What         string         `json:"what"`
 	Target       map[string]any `json:"target"`
 	CurrentState map[string]any `json:"preActionStatus"`
+	Mutation     map[string]any `json:"mutation"`
 	Forced       bool           `json:"forced"`
 }
 
@@ -223,9 +224,19 @@ func (i *invocation) printPlans(plans []dryRunPlan) {
 		if plan.Forced {
 			forced = i.style.red("yes")
 		}
+		var wouldQuarantine string
+		if raw, ok := plan.Mutation["wouldQuarantine"]; ok && raw != nil {
+			wouldQuarantine = fieldText(raw)
+		}
+		planFields := []field{
+			{"target", fieldList(plan.Target)},
+			{"current state", fieldList(plan.CurrentState)},
+			{"would quarantine", wouldQuarantine},
+			{"forced", forced},
+		}
 		if !i.style.glyphs {
 			i.line("dry run: the Admin API would " + plan.What)
-			for _, f := range []field{{"target", fieldList(plan.Target)}, {"current state", fieldList(plan.CurrentState)}, {"forced", forced}} {
+			for _, f := range planFields {
 				if f.value != "" {
 					i.line("  " + f.label + ": " + f.value)
 				}
@@ -233,7 +244,7 @@ func (i *invocation) printPlans(plans []dryRunPlan) {
 			continue
 		}
 		i.line("The Admin API would " + i.style.bold(plan.What))
-		i.fields([]field{{"target", fieldList(plan.Target)}, {"current state", fieldList(plan.CurrentState)}, {"forced", forced}})
+		i.fields(planFields)
 	}
 }
 

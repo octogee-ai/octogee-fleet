@@ -243,6 +243,11 @@ func (s *adminStub) serveDryRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"dryRun": true, "plans": []any{}})
 		return
 	}
+	mutation := map[string]any{"kind": "change-fleet"}
+	if strings.HasSuffix(r.URL.Path, "/quarantine-orphaned-agents") {
+		mutation["kind"] = "quarantine-orphaned-agents"
+		mutation["wouldQuarantine"] = []string{"octogee-grace-coach"}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"dryRun": true,
 		"plans": []map[string]any{{
@@ -251,8 +256,8 @@ func (s *adminStub) serveDryRun(w http.ResponseWriter, r *http.Request) {
 			"kind":            "change-fleet",
 			"target":          map[string]any{"path": strings.TrimPrefix(r.URL.Path, "/api/admin")},
 			"preActionStatus": map[string]any{"desiredStatus": "running", "desiredRelease": 3},
-			"mutation":        map[string]any{"kind": "change-fleet"},
-			"forced":          s.lastBody()["force"] == true,
+			"mutation":        mutation,
+			"forced":          s.lastBody()["force"] == true || s.lastBody()["allowUncommittedFinal"] == true,
 		}},
 	})
 }
@@ -342,8 +347,19 @@ func appliedAnswer(r *http.Request) (int, map[string]any) {
 	path := strings.TrimPrefix(r.URL.Path, "/api/admin/")
 	segments := strings.Split(path, "/")
 	switch {
+	case r.Method == http.MethodPatch && len(segments) == 3 && segments[0] == "users" && segments[2] == "placement":
+		return http.StatusOK, map[string]any{"uid": segments[1], "managedBy": "cowboy", "operationId": "audit-release"}
 	case r.Method == http.MethodPatch:
 		return http.StatusAccepted, map[string]any{"gatewayId": segments[1], "updated": []string{"desiredStatus"}, "operationId": "audit-patch"}
+	case len(segments) == 3 && segments[0] == "isolated-gateways" && segments[2] == "quarantine-orphaned-agents":
+		return http.StatusOK, map[string]any{
+			"gatewayId": segments[1], "ownerUid": "u-grace", "slug": "grace", "operationId": "op-quarantine",
+			"quarantined": []string{"octogee-grace-coach"}, "quarantineDir": ".migration-publications/grace/quarantined-orphaned-agents-op-quarantine",
+		}
+	case len(segments) == 3 && segments[0] == "isolated-gateways" && segments[2] == "retire-owned":
+		return http.StatusOK, map[string]any{
+			"gatewayId": segments[1], "operationId": "placement-retire-u-grace-" + segments[1] + "-g1", "retired": true,
+		}
 	case strings.HasSuffix(path, "/assign"):
 		return http.StatusAccepted, map[string]any{"uid": segments[1], "gatewayId": "shared-b", "gatewayProfile": "shared", "operationId": "audit-assign"}
 	case strings.HasSuffix(path, "/unassign"):
@@ -594,6 +610,13 @@ func (s *adminStub) gatewaySummaries() []map[string]any {
 					"nodeName": "node-a", "instanceId": nil, "nodePool": "nodes-a", "capacityType": "spot", "ageMs": 3600000,
 				}},
 			},
+		}
+		if gateway.class == "isolated" && gateway.owner != "" {
+			summary["disposableRuntime"] = map[string]any{
+				"ownerUid":   gateway.owner,
+				"generation": 1,
+				"leaseId":    "lease-" + gateway.id,
+			}
 		}
 		if s.options.alterSummary != nil {
 			s.options.alterSummary(gateway.id, summary)

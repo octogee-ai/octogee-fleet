@@ -105,7 +105,8 @@ func TestShowIsAnAliasForInspect(t *testing.T) {
 func TestHelpCoversOpsCancelAndConfigShow(t *testing.T) {
 	cancelHelp := fleetWithoutEnvironment(t, "help", "ops", "cancel")
 	expectHelp(t, cancelHelp)
-	expectContains(t, cancelHelp.stdout, "ops cancel <operation> --reason=<why>")
+	expectContains(t, cancelHelp.stdout, "ops cancel <operation> --reason=<why> [--allow-uncommitted-final]")
+	expectContains(t, cancelHelp.stdout, "--allow-uncommitted-final")
 	expectContains(t, cancelHelp.stdout, "--apply")
 
 	for _, argv := range [][]string{{"help", "config"}, {"help", "config", "show"}, {"help", "config", "inspect"}} {
@@ -129,4 +130,25 @@ func TestHelpCoversOpsRecoverMissingSchedules(t *testing.T) {
 			expectContains(t, run.stdout, "op recover-missing-schedules")
 		})
 	}
+}
+
+func TestHelpCoversOperatorConvergenceCommands(t *testing.T) {
+	quarantine := fleetWithoutEnvironment(t, "help", "gw", "quarantine-orphaned-agents")
+	expectHelp(t, quarantine)
+	expectContains(t, quarantine.stdout, "gateway quarantine-orphaned-agents <gateway> [--operation-id=<id>]")
+	expectContains(t, quarantine.stdout, "--operation-id=<id>")
+	expectContains(t, quarantine.stdout, "--apply")
+
+	retire := fleetWithoutEnvironment(t, "help", "gateway", "retire-owned")
+	expectHelp(t, retire)
+	expectContains(t, retire.stdout, "gateway retire-owned <gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>]")
+	expectContains(t, retire.stdout, "--lease-id=<id>")
+	expectContains(t, retire.stdout, "--generation=<n>")
+	expectContains(t, retire.stdout, "--apply")
+
+	release := fleetWithoutEnvironment(t, "help", "user", "release")
+	expectHelp(t, release)
+	expectContains(t, release.stdout, "user release <user> [--expected-gateway=<gateway>]")
+	expectContains(t, release.stdout, "--expected-gateway=<gateway>")
+	expectContains(t, release.stdout, "--apply")
 }
