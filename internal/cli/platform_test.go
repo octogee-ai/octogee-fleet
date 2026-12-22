@@ -177,6 +177,62 @@ func TestResumeParkedOperation(t *testing.T) {
 	if req.Method != http.MethodPost || req.Path != "/api/admin/operations/op-parked/resume-parked" || req.Body["reason"] != "controller updated" {
 		t.Fatalf("unexpected resume request: %+v", req)
 	}
+
+	offline := fleet(t, "ops", "resume", "op-parked", "--reason=controller updated", "--offline")
+	expectRead(t, offline)
+	if len(offline.requests) != 0 {
+		t.Fatalf("--offline sent requests: %+v", offline.requests)
+	}
+	expectContains(t, offline.stdout, "POST /api/admin/operations/op-parked/resume-parked")
+	expectContains(t, offline.stdout, `"reason": "controller updated"`)
+	expectContains(t, offline.stdout, "dry run, nothing sent")
+
+	badOffline := fleet(t, "ops", "resume", "op-parked", "--reason=   ", "--offline")
+	expectNothingSent(t, badOffline)
+}
+
+func TestOpsParked(t *testing.T) {
+	run := fleet(t, "ops", "parked")
+	expectRead(t, run)
+	if !run.containsRequest(adminRequest{Method: http.MethodGet, Path: "/api/admin/operations/parked"}) {
+		t.Fatalf("requests %+v", run.requests)
+	}
+	row := lineWith(t, run.stdout, "op-parked")
+	expectContains(t, row, "migrate-user")
+	expectContains(t, row, "u-ada")
+	expectContains(t, row, "shared-a->shared-b")
+	expectContains(t, row, "5m")
+	expectContains(t, row, "1")
+	expectContains(t, row, "no-progress")
+
+	empty := fleetWith(t, fixture, runOptions{emptyParked: true}, "ops", "parked")
+	expectRead(t, empty)
+	expectContains(t, empty.stdout, "no parked operations")
+
+	asJSON := fleet(t, "op", "parked", "--format=json")
+	expectRead(t, asJSON)
+	var doc struct {
+		Operations []struct {
+			OperationID   string `json:"operationId"`
+			Kind          string `json:"kind"`
+			UID           string `json:"uid"`
+			FromGatewayID string `json:"fromGatewayId"`
+			ToGatewayID   string `json:"toGatewayId"`
+			ParkedForMs   int64  `json:"parkedForMs"`
+			QueuedBehind  []struct {
+				ID        string `json:"id"`
+				Kind      string `json:"kind"`
+				WaitingOn string `json:"waitingOn"`
+			} `json:"queuedBehind"`
+		} `json:"operations"`
+		GeneratedAt string `json:"generatedAt"`
+	}
+	if err := json.Unmarshal([]byte(asJSON.stdout), &doc); err != nil {
+		t.Fatalf("invalid json: %v\n%s", err, asJSON.stdout)
+	}
+	if len(doc.Operations) != 1 || doc.Operations[0].OperationID != "op-parked" || doc.Operations[0].ParkedForMs != 300000 || len(doc.Operations[0].QueuedBehind) != 1 || doc.GeneratedAt == "" {
+		t.Fatalf("unexpected parked json: %+v", doc)
+	}
 }
 
 func TestOpsCancel(t *testing.T) {

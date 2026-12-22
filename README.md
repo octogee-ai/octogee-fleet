@@ -17,11 +17,11 @@ archives are named `octogee-fleet_<tag>_<os>_<arch>.tar.gz`, or `.zip` for
 Windows, and hold the `octogee-fleet` binary (`octogee-fleet.exe` on Windows)
 with `LICENSE` and this README. The release also has `checksums.txt`.
 
-For example, install Fleet v0.2.0 on a Mac with Apple silicon using the
+For example, install Fleet v0.8.1 on a Mac with Apple silicon using the
 [GitHub CLI](https://cli.github.com). Substitute the tag your Cloud release names.
 
 ```bash
-gh release download v0.2.0 --repo octogee-ai/octogee-fleet --pattern '*_darwin_arm64.tar.gz'
+gh release download v0.8.1 --repo octogee-ai/octogee-fleet --pattern '*_darwin_arm64.tar.gz'
 ```
 
 [Verify the archive](#verify-release-provenance), extract it, and move
@@ -32,7 +32,7 @@ downloads that way.
 With Go installed, you can build a release from source instead:
 
 ```bash
-go install github.com/octogee-ai/octogee-fleet@v0.2.0
+go install github.com/octogee-ai/octogee-fleet@v0.8.1
 ```
 
 Add `$(go env GOPATH)/bin` to your `PATH` if you installed with Go and your
@@ -177,7 +177,7 @@ The release workflow attests each archive. Before extracting a downloaded
 archive, verify it with the GitHub CLI, substituting its actual filename:
 
 ```bash
-gh attestation verify ./octogee-fleet_v0.2.0_darwin_arm64.tar.gz --repo octogee-ai/octogee-fleet
+gh attestation verify ./octogee-fleet_v0.8.1_darwin_arm64.tar.gz --repo octogee-ai/octogee-fleet
 ```
 
 To compare against `checksums.txt` instead, download it beside the archive and run

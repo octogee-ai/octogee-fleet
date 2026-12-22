@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"bytes"
 	"encoding/hex"
 	"errors"
 	"io/fs"
@@ -330,7 +331,8 @@ func TestStoreEncryptedFileFailsClosedWhenKeyringUnavailable(t *testing.T) {
 
 func TestStoreFallsBackToPrivateFileWhenKeyringUnavailable(t *testing.T) {
 	kr := &memoryKeyring{unavailable: true}
-	store := Store{Dir: filepath.Join(t.TempDir(), "state", "octogee-fleet"), Keyring: kr}
+	var warnings bytes.Buffer
+	store := Store{Dir: filepath.Join(t.TempDir(), "state", "octogee-fleet"), Keyring: kr, WarnWriter: &warnings}
 	if err := store.Save("ci", Session{IDToken: "ci-id", RefreshToken: "ci-refresh"}); err != nil {
 		t.Fatal(err)
 	}
@@ -344,6 +346,32 @@ func TestStoreFallsBackToPrivateFileWhenKeyringUnavailable(t *testing.T) {
 	session, found, err := store.Load("ci")
 	if err != nil || !found || session.IDToken != "ci-id" || session.RefreshToken != "ci-refresh" {
 		t.Fatalf("session %+v, found %v, err %v", session, found, err)
+	}
+	warn := warnings.String()
+	if !strings.Contains(warn, "keyring") || !strings.Contains(warn, "unencrypted") || !strings.Contains(warn, "0600") {
+		t.Fatalf("expected unencrypted fallback warning, got %q", warn)
+	}
+	if strings.Contains(warn, "ci-id") || strings.Contains(warn, "ci-refresh") {
+		t.Fatalf("warning leaked secret token material: %q", warn)
+	}
+}
+
+func TestStoreDoesNotWarnWhenKeyringSucceedsOrIsDisabled(t *testing.T) {
+	var warnings bytes.Buffer
+	withKeyring := Store{Dir: filepath.Join(t.TempDir(), "kr"), Keyring: &memoryKeyring{}, WarnWriter: &warnings}
+	if err := withKeyring.Save("prod", Session{IDToken: "id-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("unexpected warning when keyring succeeded: %q", warnings.String())
+	}
+
+	fileOnly := Store{Dir: filepath.Join(t.TempDir(), "file"), Keyring: nil, WarnWriter: &warnings}
+	if err := fileOnly.Save("prod", Session{IDToken: "id-secret"}); err != nil {
+		t.Fatal(err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("unexpected warning when keyring is nil: %q", warnings.String())
 	}
 }
 

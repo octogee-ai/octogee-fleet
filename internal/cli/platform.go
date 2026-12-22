@@ -31,6 +31,11 @@ var platformCommands = []*command{
 		run:      opsInspect,
 	},
 	{
+		path: words("ops parked"), summary: "List parked operations waiting on operator resume.",
+		examples: []string{"", "--format=json"},
+		run:      opsParked,
+	},
+	{
 		path: words("ops resume"), usage: "<operation> --reason=<why>", argc: 1, mutating: true,
 		summary:  "Resume a parked operation after addressing its stall.",
 		flags:    []flagSpec{valued("reason", "<why>", "Explain why this operation can run again. Required.")},
@@ -218,27 +223,108 @@ func shortDigest(digest string) string {
 	return algorithm + ":" + shortSHA(hex)
 }
 
+func opsParked(i *invocation) error {
+	var response struct {
+		Operations []struct {
+			OperationID   string         `json:"operationId"`
+			Kind          string         `json:"kind"`
+			UID           *string        `json:"uid"`
+			FromGatewayID *string        `json:"fromGatewayId"`
+			ToGatewayID   *string        `json:"toGatewayId"`
+			GatewayID     *string        `json:"gatewayId"`
+			Park          map[string]any `json:"park"`
+			ParkedForMs   int64          `json:"parkedForMs"`
+			QueuedBehind  []struct {
+				ID        string `json:"id"`
+				Kind      string `json:"kind"`
+				WaitingOn string `json:"waitingOn"`
+			} `json:"queuedBehind"`
+		} `json:"operations"`
+	}
+	raw, err := i.read(admin.Path("operations", "parked"), nil, &response)
+	if err != nil {
+		return err
+	}
+	if i.json {
+		return i.printJSON(raw)
+	}
+	rows := make([][]string, 0, len(response.Operations))
+	for _, op := range response.Operations {
+		user := ""
+		if op.UID != nil {
+			user = *op.UID
+		}
+		target := ""
+		if op.FromGatewayID != nil || op.ToGatewayID != nil {
+			var from, to string
+			if op.FromGatewayID != nil {
+				from = *op.FromGatewayID
+			}
+			if op.ToGatewayID != nil {
+				to = *op.ToGatewayID
+			}
+			target = from + "->" + to
+		} else if op.GatewayID != nil {
+			target = *op.GatewayID
+		}
+		reason := ""
+		if op.Park != nil && op.Park["reason"] != nil {
+			reason = fieldText(op.Park["reason"])
+		}
+		rows = append(rows, []string{
+			i.style.bold(op.OperationID),
+			dash(op.Kind),
+			dash(user),
+			dash(target),
+			formatParkedDuration(op.ParkedForMs),
+			strconv.Itoa(len(op.QueuedBehind)),
+			dash(reason),
+		})
+	}
+	i.table([]string{"id", "kind", "user", "target", "parked", "queued", "reason"}, rows, "no parked operations")
+	return nil
+}
+
+func formatParkedDuration(ms int64) string {
+	if ms < 0 {
+		ms = 0
+	}
+	d := (time.Duration(ms) * time.Millisecond).Truncate(time.Second)
+	switch {
+	case d < time.Minute:
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh%dm", int(d.Hours()), int(d.Minutes())%60)
+	default:
+		return fmt.Sprintf("%dd%dh", int(d.Hours())/24, int(d.Hours())%24)
+	}
+}
+
 func opsResume(i *invocation) error {
 	reason := strings.TrimSpace(i.value("reason"))
 	if reason == "" {
 		return errors.New("ops resume requires --reason=<why>")
 	}
 	id := i.args[0]
-	var state struct {
-		Operation struct {
-			ID        string `json:"id"`
-			StallPark *struct {
-				ParkedAt  int64  `json:"parkedAt"`
-				ResumedAt *int64 `json:"resumedAt"`
-			} `json:"stallPark"`
-		} `json:"operation"`
-	}
-	if _, err := i.read(admin.Path("operations", id), nil, &state); err != nil {
-		return err
-	}
-	park := state.Operation.StallPark
-	if state.Operation.ID != id || park == nil || park.ParkedAt <= 0 || park.ResumedAt != nil {
-		return errors.New("operation is not parked")
+	if !i.has("offline") {
+		var state struct {
+			Operation struct {
+				ID        string `json:"id"`
+				StallPark *struct {
+					ParkedAt  int64  `json:"parkedAt"`
+					ResumedAt *int64 `json:"resumedAt"`
+				} `json:"stallPark"`
+			} `json:"operation"`
+		}
+		if _, err := i.read(admin.Path("operations", id), nil, &state); err != nil {
+			return err
+		}
+		park := state.Operation.StallPark
+		if state.Operation.ID != id || park == nil || park.ParkedAt <= 0 || park.ResumedAt != nil {
+			return errors.New("operation is not parked")
+		}
 	}
 	return i.apply(change{
 		request: post(admin.Path("operations", id, "resume-parked"), map[string]any{"reason": reason}),

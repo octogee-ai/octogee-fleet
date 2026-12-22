@@ -479,3 +479,87 @@ func TestGatewayRetireOwned(t *testing.T) {
 	}
 	expectContains(t, refused.stderr, "409 precondition-failed, reason retirement-blocked")
 }
+
+func TestGatewayRetireOwnedContractValidation(t *testing.T) {
+	invalid := [][]string{
+		{"gateway", "retire-owned", "iso-grace", "--reason=bogus-reason"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=owned-gateway-not-kept"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=owned-gateway-not-kept", "--expected-desired-status=running"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=owned-gateway-not-kept", "--expected-updated-at=100"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=owned-gateway-not-kept", "--expected-desired-status=retired", "--expected-updated-at=100"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=owned-gateway-not-kept", "--expected-desired-status=paused", "--expected-updated-at=-1"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=owned-gateway-not-kept", "--expected-desired-status=paused", "--expected-updated-at=abc"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--authoritative-gateway=  "},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--authoritative-lease-status=  "},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--authoritative-lease-status=returning"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--authoritative-gateway=shared-a", "--authoritative-lease-status=idle"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--telemetry-fence-op=  "},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--telemetry-fence-status=  "},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--telemetry-fence-status=succeeded"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--telemetry-fence-op=op-t1", "--telemetry-fence-status=pending"},
+		{"gateway", "retire-owned", "iso-grace", "--reason=operator-terminated", "--zero-workload-recovery-op=  "},
+	}
+	for _, args := range invalid {
+		t.Run("reject/"+strings.Join(args[3:], " "), func(t *testing.T) {
+			expectNothingSent(t, fleet(t, args...))
+		})
+	}
+
+	validReasons := []string{
+		"provisioning-timeout",
+		"provisioning-target-paused",
+		"builder-authorization-ended",
+		"activation-failed",
+		"builder-returned",
+		"operator-terminated",
+		"parked-computer-replaced",
+		"owned-gateway-not-kept",
+	}
+	for _, reason := range validReasons {
+		t.Run("accept/"+reason, func(t *testing.T) {
+			args := []string{"gateway", "retire-owned", "iso-grace", "--reason=" + reason, "--owner=u-grace", "--generation=1", "--offline"}
+			if reason == "owned-gateway-not-kept" {
+				args = append(args, "--expected-desired-status=draining", "--expected-updated-at=0")
+			}
+			run := fleet(t, args...)
+			expectRead(t, run)
+			if len(run.requests) != 0 {
+				t.Fatalf("--offline sent requests: %+v", run.requests)
+			}
+			expectContains(t, run.stdout, `"reason": "`+reason+`"`)
+		})
+	}
+
+	full := fleet(t,
+		"gateway", "retire-owned", "iso-grace",
+		"--reason=owned-gateway-not-kept",
+		"--expected-desired-status=paused",
+		"--expected-updated-at=1794268800000",
+		"--authoritative-gateway=shared-a",
+		"--authoritative-lease-status=activating",
+		"--telemetry-fence-op=op-fence-1",
+		"--telemetry-fence-status=terminal-failure",
+		"--zero-workload-recovery-op=op-rec-0",
+		"--apply",
+	)
+	if full.exit != 0 {
+		t.Fatalf("exit %d: %s", full.exit, full.stderr)
+	}
+	want := map[string]any{
+		"ownerUid":                        "u-grace",
+		"generation":                      float64(1),
+		"leaseId":                         "lease-iso-grace",
+		"reason":                          "owned-gateway-not-kept",
+		"expectedDesiredStatus":           "paused",
+		"expectedUpdatedAt":               float64(1794268800000),
+		"authoritativeGatewayId":          "shared-a",
+		"authoritativeLeaseStatus":        "activating",
+		"telemetryFenceOperationId":       "op-fence-1",
+		"telemetryFenceStatus":            "terminal-failure",
+		"zeroWorkloadRecoveryOperationId": "op-rec-0",
+	}
+	mut := full.onlyMutation(t)
+	if mut.Method != http.MethodPost || mut.Path != "/api/admin/isolated-gateways/iso-grace/retire-owned" || !reflect.DeepEqual(mut.Body, want) {
+		t.Fatalf("unexpected mutation: %+v\nwant body: %+v", mut, want)
+	}
+}

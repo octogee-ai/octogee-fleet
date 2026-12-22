@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -108,18 +109,29 @@ var gatewayCommands = []*command{
 		run:      gatewayQuarantineOrphanedAgents,
 	},
 	{
-		path: words("gateway retire-owned"), usage: "<gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>]", argc: 1,
+		path: words("gateway retire-owned"), usage: "<gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>] [--expected-desired-status=running|paused|draining] [--expected-updated-at=<ms>] [--authoritative-gateway=<id>] [--authoritative-lease-status=provisioning|activating|returning] [--telemetry-fence-op=<id>] [--telemetry-fence-status=succeeded|terminal-failure] [--zero-workload-recovery-op=<id>]", argc: 1,
 		summary: "Retire an owned isolated gateway through its allocation lifecycle.",
 		flags: []flagSpec{
-			valued("reason", "<why>", "Placement retirement reason (e.g. operator-terminated, builder-returned, activation-failed). Required."),
+			valued("reason", "<why>", "Placement retirement reason: "+strings.Join(retireOwnedReasons, ", ")+". Required."),
 			valued("owner", "<uid>", "Owner UID of the isolated gateway. Auto-detected from gateway metadata when omitted."),
 			valued("lease-id", "<id>", "Allocation lease ID. Auto-detected from gateway metadata when omitted."),
 			valued("generation", "<n>", "Allocation generation (positive integer). Auto-detected from gateway metadata when omitted."),
+			valued("expected-desired-status", "running|paused|draining", "Expected gateway desired status. Required when --reason=owned-gateway-not-kept."),
+			valued("expected-updated-at", "<ms>", "Expected gateway updatedAt timestamp (integer >= 0). Required when --reason=owned-gateway-not-kept."),
+			valued("authoritative-gateway", "<id>", "Authoritative gateway ID holding the owner assignment."),
+			valued("authoritative-lease-status", "provisioning|activating|returning", "Expected activation lease status on --authoritative-gateway."),
+			valued("telemetry-fence-op", "<id>", "Return operation ID used to fence gateway telemetry."),
+			valued("telemetry-fence-status", "succeeded|terminal-failure", "Expected terminal status of --telemetry-fence-op."),
+			valued("zero-workload-recovery-op", "<id>", "Zero-workload recovery operation receipt ID."),
 		},
 		required: []string{"reason"},
 		mutating: true,
-		examples: []string{"iso-ada --reason=operator-terminated", "iso-ada --reason=operator-terminated --apply"},
-		run:      gatewayRetireOwned,
+		examples: []string{
+			"iso-ada --reason=operator-terminated",
+			"iso-ada --reason=operator-terminated --apply",
+			"iso-ada --reason=owned-gateway-not-kept --expected-desired-status=paused --expected-updated-at=1794268800000",
+		},
+		run: gatewayRetireOwned,
 	},
 }
 
@@ -435,14 +447,30 @@ func gatewayQuarantineOrphanedAgents(i *invocation) error {
 	return nil
 }
 
+var (
+	retireOwnedReasons = []string{
+		"provisioning-timeout",
+		"provisioning-target-paused",
+		"builder-authorization-ended",
+		"activation-failed",
+		"builder-returned",
+		"operator-terminated",
+		"parked-computer-replaced",
+		"owned-gateway-not-kept",
+	}
+	retireOwnedDesiredStatuses   = []string{"running", "paused", "draining"}
+	retireOwnedAuthorityStatuses = []string{"provisioning", "activating", "returning"}
+	retireOwnedTelemetryStatuses = []string{"succeeded", "terminal-failure"}
+)
+
 func gatewayRetireOwned(i *invocation) error {
 	id := i.args[0]
 	if !isolatedGatewayIDPattern.MatchString(id) {
 		return fmt.Errorf("gateway id must be a lowercase DNS-safe id of 1 to 63 characters, got %q", id)
 	}
 	reason := strings.TrimSpace(i.value("reason"))
-	if reason == "" {
-		return errors.New("gateway retire-owned requires a nonempty --reason")
+	if !slices.Contains(retireOwnedReasons, reason) {
+		return fmt.Errorf("--reason must be one of %s, got %q", strings.Join(retireOwnedReasons, ", "), i.value("reason"))
 	}
 	ownerUID := strings.TrimSpace(i.value("owner"))
 	if i.has("owner") && ownerUID == "" {
@@ -459,6 +487,58 @@ func gatewayRetireOwned(i *invocation) error {
 		if err != nil {
 			return err
 		}
+	}
+	expectedDesiredStatus := strings.TrimSpace(i.value("expected-desired-status"))
+	if i.has("expected-desired-status") && !slices.Contains(retireOwnedDesiredStatuses, expectedDesiredStatus) {
+		return fmt.Errorf("--expected-desired-status must be one of %s, got %q", strings.Join(retireOwnedDesiredStatuses, ", "), i.value("expected-desired-status"))
+	}
+	var expectedUpdatedAt int64
+	hasExpectedUpdatedAt := i.has("expected-updated-at")
+	if hasExpectedUpdatedAt {
+		var err error
+		expectedUpdatedAt, err = strconv.ParseInt(strings.TrimSpace(i.value("expected-updated-at")), 10, 64)
+		if err != nil || expectedUpdatedAt < 0 {
+			return fmt.Errorf("--expected-updated-at must be a non-negative integer, got %q", i.value("expected-updated-at"))
+		}
+	}
+	if reason == "owned-gateway-not-kept" && (expectedDesiredStatus == "" || !hasExpectedUpdatedAt) {
+		return errors.New("--reason=owned-gateway-not-kept requires --expected-desired-status and --expected-updated-at")
+	}
+	authorityGateway := strings.TrimSpace(i.value("authoritative-gateway"))
+	if i.has("authoritative-gateway") && authorityGateway == "" {
+		return errors.New("--authoritative-gateway must not be empty")
+	}
+	authorityLeaseStatus := strings.TrimSpace(i.value("authoritative-lease-status"))
+	if i.has("authoritative-lease-status") {
+		if authorityLeaseStatus == "" {
+			return errors.New("--authoritative-lease-status must not be empty")
+		}
+		if authorityGateway == "" {
+			return errors.New("--authoritative-lease-status requires --authoritative-gateway")
+		}
+		if !slices.Contains(retireOwnedAuthorityStatuses, authorityLeaseStatus) {
+			return fmt.Errorf("--authoritative-lease-status must be one of %s, got %q", strings.Join(retireOwnedAuthorityStatuses, ", "), i.value("authoritative-lease-status"))
+		}
+	}
+	telemetryFenceOp := strings.TrimSpace(i.value("telemetry-fence-op"))
+	if i.has("telemetry-fence-op") && telemetryFenceOp == "" {
+		return errors.New("--telemetry-fence-op must not be empty")
+	}
+	telemetryFenceStatus := strings.TrimSpace(i.value("telemetry-fence-status"))
+	if i.has("telemetry-fence-status") {
+		if telemetryFenceStatus == "" {
+			return errors.New("--telemetry-fence-status must not be empty")
+		}
+		if telemetryFenceOp == "" {
+			return errors.New("--telemetry-fence-status requires --telemetry-fence-op")
+		}
+		if !slices.Contains(retireOwnedTelemetryStatuses, telemetryFenceStatus) {
+			return fmt.Errorf("--telemetry-fence-status must be one of %s, got %q", strings.Join(retireOwnedTelemetryStatuses, ", "), i.value("telemetry-fence-status"))
+		}
+	}
+	zeroWorkloadRecoveryOp := strings.TrimSpace(i.value("zero-workload-recovery-op"))
+	if i.has("zero-workload-recovery-op") && zeroWorkloadRecoveryOp == "" {
+		return errors.New("--zero-workload-recovery-op must not be empty")
 	}
 	if i.has("offline") {
 		if ownerUID == "" || generation <= 0 {
@@ -504,6 +584,27 @@ func gatewayRetireOwned(i *invocation) error {
 	}
 	if leaseID != "" {
 		body["leaseId"] = leaseID
+	}
+	if expectedDesiredStatus != "" {
+		body["expectedDesiredStatus"] = expectedDesiredStatus
+	}
+	if hasExpectedUpdatedAt {
+		body["expectedUpdatedAt"] = expectedUpdatedAt
+	}
+	if authorityGateway != "" {
+		body["authoritativeGatewayId"] = authorityGateway
+	}
+	if authorityLeaseStatus != "" {
+		body["authoritativeLeaseStatus"] = authorityLeaseStatus
+	}
+	if telemetryFenceOp != "" {
+		body["telemetryFenceOperationId"] = telemetryFenceOp
+	}
+	if telemetryFenceStatus != "" {
+		body["telemetryFenceStatus"] = telemetryFenceStatus
+	}
+	if zeroWorkloadRecoveryOp != "" {
+		body["zeroWorkloadRecoveryOperationId"] = zeroWorkloadRecoveryOp
 	}
 	c := change{
 		request: post(admin.Path("isolated-gateways", id, "retire-owned"), body),
