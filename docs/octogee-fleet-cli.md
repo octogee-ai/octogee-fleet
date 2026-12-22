@@ -60,6 +60,7 @@ These talk to the environment's OIDC issuer, not the Admin API.
 | `gateway inspect <gateway>` | Shows one gateway's state, release, VM, pods, last error, mounted users and recent operations | `GET /gateways?all=true`, `GET /gateways/<gateway>/details` |
 | `gateway add --id=<id> [--sha=<full-sha>]` | Adds a shared gateway on an existing immutable build, or on the build the platform is running when `--sha` is omitted. The operator owns it: no automation replaces, drains or retires it. | `POST /gateways` |
 | `gateway deploy <gateway> --sha=<full-sha>` | Deploys an existing immutable build to one gateway | `POST /gateways/<gateway>/deploy` |
+| `gateway recover-source <gateway> --sha=<full-sha> [--paired-source-sha=<full-sha>] [--supersede-recovery=<operation>]` | Plans Shared source repair. Applying briefly interrupts every tenant on the source. Refuses servers that do not advertise `dry-run`, never prints raw tenant details, and validates checkpoint coverage during dry run. | `POST /gateways/<gateway>/recover-source` |
 | `gateway restart <gateway>` | Restarts the gateway | `POST /gateways/<gateway>/restart` |
 | `gateway park <gateway>` | Pauses the gateway | `PATCH /gateways/<gateway>` `{desiredStatus: "paused"}` |
 | `gateway resume <gateway>` | Resumes a parked gateway | `PATCH /gateways/<gateway>` `{desiredStatus: "running"}` |
@@ -68,7 +69,7 @@ These talk to the environment's OIDC issuer, not the Admin API.
 | `gateway rollback <gateway> --release=<n>` | Rolls the gateway back to release `n` | `POST /gateways/<gateway>/releases/<n>/rollback` |
 | `gateway replace-vm <gateway> [--force --accept-boot-data-loss]` | Replaces an isolated gateway's VM from the current image, keeping the verified home disk | `POST /gateways/<gateway>/vm/replace` |
 | `gateway quarantine-orphaned-agents <gateway> [--operation-id=<id>]` | Quarantines orphaned detached prelaunch agent directories on a running isolated gateway. Dry run previews `wouldQuarantine` on the gateway without modifying files. | `POST /isolated-gateways/<gateway>/quarantine-orphaned-agents` |
-| `gateway retire-owned <gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>]` | Retires an owned isolated gateway through its allocation lifecycle. Auto-reads owner, lease and generation from gateway metadata when omitted. | `POST /isolated-gateways/<gateway>/retire-owned` |
+| `gateway retire-owned <gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>] [--expected-desired-status=running\|paused\|draining] [--expected-updated-at=<ms>] [--authoritative-gateway=<id>] [--authoritative-lease-status=provisioning\|activating\|returning] [--telemetry-fence-op=<id>] [--telemetry-fence-status=succeeded\|terminal-failure] [--zero-workload-recovery-op=<id>]` | Retires an owned isolated gateway through its allocation lifecycle. Validates `--reason` against the Admin API enum (`provisioning-timeout`, `provisioning-target-paused`, `builder-authorization-ended`, `activation-failed`, `builder-returned`, `operator-terminated`, `parked-computer-replaced`, `owned-gateway-not-kept`). Requires `--expected-desired-status` and `--expected-updated-at` for `owned-gateway-not-kept`. Auto-reads owner, lease and generation from gateway metadata when omitted. | `POST /isolated-gateways/<gateway>/retire-owned` |
 
 A shared gateway stays on the build it was added on, and the Admin API refuses `gateway deploy` and `gateway rollback` on it. To move a shared gateway to a new build, add a shared gateway on that build with `gateway add --sha=`, move each user to it with `user migrate`, then retire the old gateway with `gateway retire`.
 
@@ -119,9 +120,11 @@ A move to an isolated gateway also needs the isolated gateway image, the `vm-bri
 | --- | --- | --- |
 | `ops ls [--status=] [--limit=]` | Lists operations and audits from the journal. An audit without a kind is named by what it did. | `GET /operations` |
 | `ops inspect <operation>` | Shows one operation's fields, steps and failure reason. `ops show` is the same command. | `GET /operations/<operation>` |
-| `ops resume <operation> --reason=<why>` | Resumes a parked operation after addressing its stall. | `POST /operations/<operation>/resume-parked` |
+| `ops parked` | Lists parked operations waiting on operator resume, with duration, queued waiters and park reason. | `GET /operations/parked` |
+| `ops resume <operation> --reason=<why>` | Resumes a parked operation after addressing its stall. Honors `--offline` by skipping the pre-read. | `POST /operations/<operation>/resume-parked` |
 | `ops cancel <operation> --reason=<why> [--allow-uncommitted-final]` | Cancels a `migrate-user` operation that has not committed; `--allow-uncommitted-final` cancels a stalled uncommitted final sync after server-side target verification. | `POST /operations/<operation>/cancel` |
 | `ops recover-missing-schedules <operation> --reason=<why> --confirm-empty-schedules` | Recovers missing schedules for an operation after explicitly confirming they are empty. | `POST /operations/<operation>/recover-missing-schedules` |
+| `ops retry-shared-rebuild <operation> --reason=<why>` | Retries an automatic Shared rebuild after verified rollback. Refuses servers that do not advertise `dry-run` and never prints raw tenant details. | `POST /operations/<operation>/retry-shared-rebuild` |
 | `config inspect` | Shows platform fleet configuration (`sharedGatewayAutoscaling`, `defaultGatewayId` when present, `disposableGatewayIdleMs`, `sizingProfiles`). `config show` is the same command. | `GET /fleet/state?sections=config` |
 | `builds ls [--service=] [--limit=]` | Lists builds with their tag, push time and digest | `GET /builds` |
 | `release status [--sha=<full-sha>]` | Shows serving convergence or assesses all non-retired gateways against a specific build | `GET /release-status` |
@@ -149,6 +152,7 @@ With `--format=json`, each read prints one JSON document on stdout:
 | `sizing inspect` | The Admin API's response: `{"name", "profile"}` |
 | `ops ls` | The Admin API's response: `{"operations", "generatedAt"}` |
 | `ops inspect` | The Admin API's response: `{"operation": operation}` |
+| `ops parked` | The Admin API's response: `{"operations": [{"operationId", "kind", "uid", "fromGatewayId", "toGatewayId", "gatewayId", "park", "parkedForMs", "queuedBehind"}], "generatedAt"}` |
 | `config inspect` | The Admin API's response: `{"generatedAt", "fleetControllerStartedAt", "sections": ["config"], "config"}` |
 | `builds ls` | The Admin API's response: `{"service", "builds": [{"tag", "pushedAt", "digest"}], "generatedAt"}` |
 | `release status --sha=<full-sha>` | The platform assessment with state, action and reason per gateway. Product pin and operator exclusions are applied separately by the product. |

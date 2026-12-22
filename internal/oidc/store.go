@@ -42,9 +42,10 @@ type Keyring interface {
 
 // Store keeps one session per environment, readable only by the operator.
 type Store struct {
-	Dir     string
-	Keyring Keyring
-	Service string
+	Dir        string
+	Keyring    Keyring
+	Service    string
+	WarnWriter io.Writer
 }
 
 // NewStore returns a store rooted at dir, using the platform keyring unless
@@ -146,6 +147,7 @@ func (s Store) Save(environment string, session Session) error {
 	if err != nil {
 		return fmt.Errorf("encode the session: %w", err)
 	}
+	fallback := false
 	if s.Keyring != nil {
 		key := make([]byte, envelopeKeyBytes)
 		if _, err := rand.Read(key); err != nil {
@@ -165,8 +167,19 @@ func (s Store) Save(environment string, session Session) error {
 		if delErr := s.Keyring.Delete(s.serviceName(), environment); delErr != nil && !errors.Is(delErr, ErrKeyringUnavailable) {
 			return fmt.Errorf("clear the stale session key: %w", delErr)
 		}
+		fallback = true
 	}
-	return s.saveFile(environment, plaintext)
+	if err := s.saveFile(environment, plaintext); err != nil {
+		return err
+	}
+	if fallback {
+		w := s.WarnWriter
+		if w == nil {
+			w = os.Stderr
+		}
+		fmt.Fprintf(w, "warning: OS keyring unavailable; stored session for %q unencrypted in owner-only (0600) file %s\n", environment, s.path(environment))
+	}
+	return nil
 }
 
 // Delete forgets the environment's session.

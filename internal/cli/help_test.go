@@ -144,7 +144,20 @@ func TestHelpCoversOperatorConvergenceCommands(t *testing.T) {
 	expectContains(t, retire.stdout, "gateway retire-owned <gateway> --reason=<why> [--owner=<uid>] [--lease-id=<id>] [--generation=<n>]")
 	expectContains(t, retire.stdout, "--lease-id=<id>")
 	expectContains(t, retire.stdout, "--generation=<n>")
+	expectContains(t, retire.stdout, "--expected-desired-status=running|paused|draining")
+	expectContains(t, retire.stdout, "--expected-updated-at=<ms>")
+	expectContains(t, retire.stdout, "--authoritative-gateway=<id>")
+	expectContains(t, retire.stdout, "--authoritative-lease-status=provisioning|activating|returning")
+	expectContains(t, retire.stdout, "--telemetry-fence-op=<id>")
+	expectContains(t, retire.stdout, "--telemetry-fence-status=succeeded|terminal-failure")
+	expectContains(t, retire.stdout, "--zero-workload-recovery-op=<id>")
 	expectContains(t, retire.stdout, "--apply")
+
+	for _, argv := range [][]string{{"help", "ops", "parked"}, {"help", "op", "parked"}} {
+		parked := fleetWithoutEnvironment(t, argv...)
+		expectHelp(t, parked)
+		expectContains(t, parked.stdout, "ops parked")
+	}
 
 	release := fleetWithoutEnvironment(t, "help", "user", "release")
 	expectHelp(t, release)

@@ -19,7 +19,9 @@ func sessionStore(runtime Runtime) (oidc.Store, error) {
 	if err != nil {
 		return oidc.Store{}, err
 	}
-	return oidc.NewStore(dir, runtime.Getenv), nil
+	store := oidc.NewStore(dir, runtime.Getenv)
+	store.WarnWriter = runtime.Stderr
+	return store, nil
 }
 
 func oidcClient(environment config.Environment, runtime Runtime) *oidc.Client {

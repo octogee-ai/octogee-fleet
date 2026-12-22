@@ -137,6 +137,7 @@ type runOptions struct {
 	chatPassword     string
 	alterApplied     func(answer map[string]any)
 	alterConfig      func(cfg map[string]any)
+	emptyParked      bool
 }
 
 type fleetRun struct {
@@ -423,6 +424,27 @@ func (s *adminStub) serveRead(w http.ResponseWriter, r *http.Request) {
 			{"id": "op-1", "kind": "deploy", "status": "running", "createdBy": "operator@example.test", "createdAt": minutesAgo(3)},
 			{"id": "audit-1", "recordType": "audit", "what": "update gateway desired configuration", "status": "completed", "createdBy": "operator@example.test", "createdAt": minutesAgo(4)},
 		}})
+	case path == "operations/parked":
+		ops := []map[string]any{}
+		if !s.options.emptyParked {
+			ops = append(ops, map[string]any{
+				"operationId":   "op-parked",
+				"kind":          "migrate-user",
+				"uid":           "u-ada",
+				"fromGatewayId": "shared-a",
+				"toGatewayId":   "shared-b",
+				"gatewayId":     nil,
+				"park":          map[string]any{"parkedAt": minutesAgo(5), "reason": "no-progress", "step": "final-sync-state"},
+				"parkedForMs":   int64(300000),
+				"queuedBehind": []map[string]any{
+					{"id": "op-waiter", "kind": "migrate-user", "waitingOn": "op-parked"},
+				},
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"operations":  ops,
+			"generatedAt": fixedNow.UTC().Format(time.RFC3339Nano),
+		})
 	case path == "operations/op-parked":
 		writeJSON(w, http.StatusOK, map[string]any{"operation": map[string]any{
 			"id": "op-parked", "status": "running", "stallPark": map[string]any{"parkedAt": minutesAgo(5)},

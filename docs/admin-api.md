@@ -154,6 +154,37 @@ An audit records an operator change. Its `kind` is the mutation's kind and may b
 }
 ```
 
+## `GET /operations/parked`
+
+Returns resumable parked operations waiting on operator intervention:
+
+```json
+{
+  "operations": [{
+    "operationId": "op-parked",
+    "kind": "migrate-user",
+    "uid": "u-ada",
+    "fromGatewayId": "shared-a",
+    "toGatewayId": "shared-b",
+    "gatewayId": null,
+    "park": { "parkedAt": 1794268500000, "reason": "no-progress" },
+    "parkedForMs": 300000,
+    "queuedBehind": [{ "id": "op-waiter", "kind": "migrate-user", "waitingOn": "op-parked" }]
+  }],
+  "generatedAt": "2026-11-10T00:05:00Z"
+}
+```
+
+`uid`, `fromGatewayId`, `toGatewayId` and `gatewayId` are `null` when absent on the operation input. `queuedBehind` lists pending operations recorded as waiting on this operation when it parked.
+
+## `POST /gateways/<gateway>/recover-source`
+
+Takes `{"sourceSha": "<full commit sha>"}` with optional `"pairedSourceSha": "<full commit sha>"` (distinct from `sourceSha`) and `"supersedeRecoveryId": "<operation>"`. Requires a Shared gateway and `?dryRun=true` support on the Admin API. A dry run verifies `schedulerStateRecovery` and either `checkpointProof` coverage or non-empty `assignments` and `postgresAgentStores`. On apply, returns `{"gatewayId", "sourceSha", "operationId"}`. `octogee-fleet` redacts tenant identifiers, schemas and raw error text from its output.
+
+## `POST /operations/<operation>/retry-shared-rebuild`
+
+Takes `{"reason": "<why>"}` for a failed operation whose source rollback is verified complete. Requires `?dryRun=true` support on the Admin API. A dry run returns a plan with `preActionStatus.sourceRollback: "complete"` and `mutation.kind: "retry-rolled-back-shared-rebuild"` containing `retryOperationId`. On apply, returns `{"operationId": "<operation>", "retryOperationId": "<new-id>"}`. `octogee-fleet` redacts tenant identifiers, schemas and raw error text from its output.
+
 ## `GET /builds`
 
 ```json
@@ -345,7 +376,7 @@ With `?dryRun=true`, the Admin API runs a read-only preview on the gateway and r
 
 ## `POST /isolated-gateways/<gateway>/retire-owned`
 
-Takes `{"ownerUid": "<uid>", "generation": <n>, "reason": "<reason>"}` with optional `"leaseId": "<id>"`. Retires an owned isolated gateway through its allocation lifecycle (for example with `reason`: `operator-terminated`, `builder-returned`, `activation-failed`, or `provisioning-timeout`). Supports `?dryRun=true`. On apply, returns `200`:
+Takes `{"ownerUid": "<uid>", "generation": <n>, "reason": "<reason>"}` with optional `"leaseId": "<id>"`. `reason` must be one of `provisioning-timeout`, `provisioning-target-paused`, `builder-authorization-ended`, `activation-failed`, `builder-returned`, `operator-terminated`, `parked-computer-replaced`, or `owned-gateway-not-kept`. When `reason` is `owned-gateway-not-kept`, `"expectedDesiredStatus"` (`"running"`, `"paused"` or `"draining"`) and `"expectedUpdatedAt"` (integer `>= 0`) are required. Optional fence and receipt fields are `"authoritativeGatewayId"`, `"authoritativeLeaseStatus"` (`"provisioning"`, `"activating"` or `"returning"`; requires `authoritativeGatewayId`), `"telemetryFenceOperationId"`, `"telemetryFenceStatus"` (`"succeeded"` or `"terminal-failure"`; requires `telemetryFenceOperationId`), and `"zeroWorkloadRecoveryOperationId"`. Supports `?dryRun=true`. On apply, returns `200`:
 
 ```json
 { "gatewayId": "<gateway>", "operationId": "<id>", "retired": true }
