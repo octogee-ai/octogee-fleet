@@ -106,10 +106,10 @@ const (
 var tones = map[string]tone{}
 
 func init() {
-	for _, word := range words("running ready ok healthy succeeded completed complete converged serving live active true") {
+	for _, word := range words("running ready ok healthy succeeded completed complete converged serving live active true awake") {
 		tones[word] = toneGood
 	}
-	for _, word := range words("paused draining pending in-progress in_progress in-flight provisioning staging starting activating returning retiring converging recorded requested queued suspending suspended stopping stopped terminated repairing warning warn notice degraded") {
+	for _, word := range words("paused draining pending in-progress in_progress in-flight provisioning staging starting activating returning retiring converging recorded requested queued suspending suspended stopping stopped terminated repairing warning warn notice degraded sleeping waking sleeping_prep") {
 		tones[word] = toneWarn
 	}
 	for _, word := range words("failed refused error rolled-back critical alert emergency unhealthy invalid assigned-not-mounted mounted-orphan pointer-drift missing-gateway blocked") {

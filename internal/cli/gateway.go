@@ -60,6 +60,25 @@ var gatewayCommands = []*command{
 		run:      gatewayRestart,
 	},
 	{
+		path: words("gateway wake"), usage: "<gateway> [--reason=<why>]", argc: 1, summary: "Wake a sleeping gateway.",
+		flags: []flagSpec{
+			valued("reason", "<why>", "Why the gateway is being woken."),
+		},
+		mutating: true,
+		examples: []string{"iso-ada", `iso-ada --reason="operator investigation" --apply`},
+		run:      gatewayWake,
+	},
+	{
+		path: words("gateway sleep"), usage: "<gateway> [--reason=<why>] [--force]", argc: 1, summary: "Put a gateway to sleep.",
+		flags: []flagSpec{
+			valued("reason", "<why>", "Why the gateway is being put to sleep."),
+			bare("force", "Sleep even if the gateway reports active work."),
+		},
+		mutating: true,
+		examples: []string{"iso-ada", `iso-ada --reason="maintenance" --apply`, "iso-ada --force --apply"},
+		run:      gatewaySleep,
+	},
+	{
 		path: words("gateway park"), usage: "<gateway>", argc: 1, summary: "Pause a gateway.", mutating: true,
 		examples: []string{"shared-b", "shared-b --apply"},
 		run:      gatewayDesiredStatus(statusPaused),
@@ -165,7 +184,7 @@ func gatewayList(i *invocation) error {
 	rows := make([][]string, 0, len(gateways))
 	for _, gateway := range gateways {
 		rows = append(rows, []string{
-			i.style.bold(gateway.GatewayID), dash(gateway.GatewayClass), i.style.state(gateway.DesiredStatus), i.style.state(string(gateway.Status)),
+			i.style.bold(gateway.GatewayID), dash(gateway.GatewayClass), i.style.state(gateway.DesiredStatus), i.style.state(gateway.displayStatus()),
 			dash(vms[gateway.GatewayID]), dash(string(gateway.ImageTag)), gateway.mounted(), i.ago(gateway.LastHeartbeatAt),
 		})
 	}
@@ -204,7 +223,7 @@ func gatewayInspect(i *invocation) error {
 	lastError := i.style.red(gateway.lastError())
 	i.fields([]field{
 		{"desired", i.style.dot(gateway.DesiredStatus)},
-		{"status", i.style.state(string(gateway.Status))},
+		{"status", i.style.state(gateway.displayStatus())},
 		{"image", image},
 		{"release", fmt.Sprintf("desired %s, live %s", release(details.Control.DesiredRelease), release(details.Control.LiveRelease))},
 		{"sizing", details.Control.SizingTier},
@@ -214,6 +233,7 @@ func gatewayInspect(i *invocation) error {
 		{"pods", i.pods(gateway)},
 		{"last error", lastError},
 	})
+	i.printSleep(gateway, details)
 	i.heading("Mounted users")
 	users := make([][]string, 0, len(details.MountedUsers))
 	for _, user := range details.MountedUsers {
@@ -227,6 +247,41 @@ func gatewayInspect(i *invocation) error {
 	}
 	i.table([]string{"id", "kind", "status", "by", "created"}, operations, "no recent operations")
 	return nil
+}
+
+func (i *invocation) printSleep(gateway gatewaySummary, details gatewayDetails) {
+	sleep := gateway.Sleep
+	if sleep.unreadable() == "" && sleep.value == nil {
+		sleep = details.Control.Sleep
+	}
+	if text := sleep.unreadable(); text != "" {
+		i.heading("Sleep")
+		i.fields([]field{{"state", text}})
+		return
+	}
+	s := sleep.value
+	if s == nil {
+		return
+	}
+	var state string
+	if raw := s.state(); raw != "" {
+		state = i.style.dot(raw)
+	}
+	sleepFields := []field{
+		{"state", state},
+		{"epoch", s.epoch()},
+		{"driver", s.driver()},
+		{"wake mode", string(s.WakeMode)},
+		{"last activity", i.stamp(s.LastActivityAt)},
+		{"last state change", i.stamp(s.LastStateChangeAt)},
+		{"last woke", i.stamp(s.LastWokeAt)},
+		{"next scheduled wake", i.stamp(s.NextScheduledWakeAt)},
+		{"last sleep error", i.style.red(string(s.LastSleepError))},
+	}
+	if slices.ContainsFunc(sleepFields, func(f field) bool { return f.value != "" }) {
+		i.heading("Sleep")
+		i.fields(sleepFields)
+	}
 }
 
 // pods is each pod with whether it is ready, its ready containers, and its
@@ -296,6 +351,50 @@ func gatewayRestart(i *invocation) error {
 		return err
 	}
 	return i.apply(change{request: post(admin.Path("gateways", gateway.GatewayID, "restart"), nil), done: "restart of " + gateway.GatewayID + " queued"})
+}
+
+func gatewayWake(i *invocation) error {
+	body := map[string]any{}
+	if i.has("reason") {
+		reason := strings.TrimSpace(i.value("reason"))
+		if reason == "" {
+			return errors.New("--reason must not be empty")
+		}
+		body["reason"] = reason
+	}
+	gateway, err := i.gateway(i.args[0])
+	if err != nil {
+		return err
+	}
+	return i.apply(change{
+		request: post(admin.Path("gateways", gateway.GatewayID, "wake"), body),
+		done:    "wake of " + gateway.GatewayID + " queued",
+	})
+}
+
+func gatewaySleep(i *invocation) error {
+	body := map[string]any{}
+	if i.has("reason") {
+		reason := strings.TrimSpace(i.value("reason"))
+		if reason == "" {
+			return errors.New("--reason must not be empty")
+		}
+		body["reason"] = reason
+	}
+	var notes []string
+	if i.has("force") {
+		body["force"] = true
+		notes = []string{"--force bypasses active-work checks; in-flight sessions on the gateway may be interrupted"}
+	}
+	gateway, err := i.gateway(i.args[0])
+	if err != nil {
+		return err
+	}
+	return i.apply(change{
+		request: post(admin.Path("gateways", gateway.GatewayID, "sleep"), body),
+		done:    "sleep of " + gateway.GatewayID + " queued",
+		notes:   notes,
+	})
 }
 
 func gatewayDesiredStatus(status string) func(*invocation) error {

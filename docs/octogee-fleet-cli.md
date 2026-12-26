@@ -56,12 +56,14 @@ These talk to the environment's OIDC issuer, not the Admin API.
 
 | Command | What it does | Request |
 | --- | --- | --- |
-| `gateway ls [--all]` | Lists gateways with status, the VM state of each isolated gateway, version, mounted users and last heartbeat. `--all` includes retired gateways. | `GET /gateways`, then `GET /gateways/<gateway>/details` for each isolated gateway that is not retired |
-| `gateway inspect <gateway>` | Shows one gateway's state, release, VM, pods, last error, mounted users and recent operations | `GET /gateways?all=true`, `GET /gateways/<gateway>/details` |
+| `gateway ls [--all]` | Lists gateways with status (including `sleeping`, `waking` and `sleeping_prep`), the VM state of each isolated gateway, version, mounted users and last heartbeat. `--all` includes retired gateways. | `GET /gateways`, then `GET /gateways/<gateway>/details` for each isolated gateway that is not retired |
+| `gateway inspect <gateway>` | Shows one gateway's state, release, VM, pods, last error, optional sleep metadata, mounted users and recent operations | `GET /gateways?all=true`, `GET /gateways/<gateway>/details` |
 | `gateway add --id=<id> [--sha=<full-sha>]` | Adds a shared gateway on an existing immutable build, or on the build the platform is running when `--sha` is omitted. The operator owns it: no automation replaces, drains or retires it. | `POST /gateways` |
 | `gateway deploy <gateway> --sha=<full-sha>` | Deploys an existing immutable build to one gateway | `POST /gateways/<gateway>/deploy` |
 | `gateway recover-source <gateway> --sha=<full-sha> [--paired-source-sha=<full-sha>] [--supersede-recovery=<operation>]` | Plans Shared source repair. Applying briefly interrupts every tenant on the source. Refuses servers that do not advertise `dry-run`, never prints raw tenant details, and validates checkpoint coverage during dry run. | `POST /gateways/<gateway>/recover-source` |
 | `gateway restart <gateway>` | Restarts the gateway | `POST /gateways/<gateway>/restart` |
+| `gateway wake <gateway> [--reason=<why>]` | Wakes a sleeping gateway | `POST /gateways/<gateway>/wake` |
+| `gateway sleep <gateway> [--reason=<why>] [--force]` | Puts a gateway to sleep. `--force` bypasses active-work checks. | `POST /gateways/<gateway>/sleep` |
 | `gateway park <gateway>` | Pauses the gateway | `PATCH /gateways/<gateway>` `{desiredStatus: "paused"}` |
 | `gateway resume <gateway>` | Resumes a parked gateway | `PATCH /gateways/<gateway>` `{desiredStatus: "running"}` |
 | `gateway retire <gateway> [--retain-data] [--retain-service-account]` | Retires an empty gateway | `DELETE /gateways/<gateway>` |

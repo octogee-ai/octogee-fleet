@@ -352,6 +352,10 @@ func appliedAnswer(r *http.Request) (int, map[string]any) {
 		return http.StatusOK, map[string]any{"uid": segments[1], "managedBy": "cowboy", "operationId": "audit-release"}
 	case r.Method == http.MethodPatch:
 		return http.StatusAccepted, map[string]any{"gatewayId": segments[1], "updated": []string{"desiredStatus"}, "operationId": "audit-patch"}
+	case len(segments) == 3 && segments[0] == "gateways" && segments[2] == "wake":
+		return http.StatusAccepted, map[string]any{"gatewayId": segments[1], "sleepState": "waking", "operationId": "op-wake"}
+	case len(segments) == 3 && segments[0] == "gateways" && segments[2] == "sleep":
+		return http.StatusAccepted, map[string]any{"gatewayId": segments[1], "sleepState": "sleeping_prep", "operationId": "op-sleep"}
 	case len(segments) == 3 && segments[0] == "isolated-gateways" && segments[2] == "quarantine-orphaned-agents":
 		return http.StatusOK, map[string]any{
 			"gatewayId": segments[1], "ownerUid": "u-grace", "slug": "grace", "operationId": "op-quarantine",

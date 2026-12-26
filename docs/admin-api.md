@@ -70,6 +70,8 @@ A dry run of `PATCH /gateways/<gateway>` also makes the checks the change makes 
 
 `octogee-fleet` counts a pod as ready when its `phase` is `Running` and every container is ready.
 
+A summary may also carry an optional `sleep` sub-object with sleep/wake metadata (`sleepState` or `state`, `sleepEpoch` or `epoch`, `sleepDriver` or `driver`, `wakeMode`, `lastActivityAt`, `lastStateChangeAt`, `lastWokeAt`, `nextScheduledWakeAt`, and `lastSleepError`). Non-awake sleep states (`sleeping`, `waking`, `sleeping_prep`) are projected into the `gateway ls` status column for non-paused, non-retired gateways, and full sleep fields are shown in `gateway inspect` and preserved verbatim in `--format=json`.
+
 ## `GET /gateways/<gateway>/details`
 
 ```json
@@ -176,6 +178,14 @@ Returns resumable parked operations waiting on operator intervention:
 ```
 
 `uid`, `fromGatewayId`, `toGatewayId` and `gatewayId` are `null` when absent on the operation input. `queuedBehind` lists pending operations recorded as waiting on this operation when it parked.
+
+## `POST /gateways/<gateway>/wake`
+
+Takes `{}` or `{"reason": "<why>"}`. Supports `?dryRun=true`. Wakes a sleeping gateway.
+
+## `POST /gateways/<gateway>/sleep`
+
+Takes `{}` with optional `"reason": "<why>"` and `"force": true`. Supports `?dryRun=true`. Puts a gateway to sleep (`force: true` bypasses active-work checks).
 
 ## `POST /gateways/<gateway>/recover-source`
 
