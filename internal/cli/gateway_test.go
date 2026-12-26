@@ -19,6 +19,10 @@ func TestGatewayMutations(t *testing.T) {
 	}{
 		{[]string{"gateway", "deploy", "shared-a", "--sha=" + sha}, adminRequest{Method: http.MethodPost, Path: prefix + "shared-a/deploy", Body: map[string]any{"sourceSha": sha}}},
 		{[]string{"gateway", "restart", "shared-a"}, adminRequest{Method: http.MethodPost, Path: prefix + "shared-a/restart"}},
+		{[]string{"gateway", "wake", "iso-grace"}, adminRequest{Method: http.MethodPost, Path: prefix + "iso-grace/wake", Body: map[string]any{}}},
+		{[]string{"gateway", "wake", "iso-grace", "--reason=operator check"}, adminRequest{Method: http.MethodPost, Path: prefix + "iso-grace/wake", Body: map[string]any{"reason": "operator check"}}},
+		{[]string{"gateway", "sleep", "iso-grace"}, adminRequest{Method: http.MethodPost, Path: prefix + "iso-grace/sleep", Body: map[string]any{}}},
+		{[]string{"gateway", "sleep", "iso-grace", "--reason=maintenance", "--force"}, adminRequest{Method: http.MethodPost, Path: prefix + "iso-grace/sleep", Body: map[string]any{"reason": "maintenance", "force": true}}},
 		{[]string{"gateway", "park", "shared-a"}, adminRequest{Method: http.MethodPatch, Path: prefix + "shared-a", Body: map[string]any{"desiredStatus": "paused"}}},
 		{[]string{"gateway", "resume", "shared-parked"}, adminRequest{Method: http.MethodPatch, Path: prefix + "shared-parked", Body: map[string]any{"desiredStatus": "running"}}},
 		{[]string{"gateway", "retire", "shared-b"}, adminRequest{Method: http.MethodDelete, Path: prefix + "shared-b"}},
@@ -562,4 +566,320 @@ func TestGatewayRetireOwnedContractValidation(t *testing.T) {
 	if mut.Method != http.MethodPost || mut.Path != "/api/admin/isolated-gateways/iso-grace/retire-owned" || !reflect.DeepEqual(mut.Body, want) {
 		t.Fatalf("unexpected mutation: %+v\nwant body: %+v", mut, want)
 	}
+}
+
+func TestGatewayListProjectsSleepStatesInStatusColumn(t *testing.T) {
+	alter := func(id string, summary map[string]any) {
+		switch id {
+		case "iso-grace":
+			summary["sleep"] = map[string]any{
+				"sleepState":        "sleeping",
+				"sleepEpoch":        42,
+				"sleepDriver":       "gke-pod-snapshot",
+				"wakeMode":          "snapshot",
+				"lastActivityAt":    minutesAgo(15),
+				"lastStateChangeAt": minutesAgo(10),
+			}
+		case "shared-a":
+			summary["sleep"] = map[string]any{
+				"state":             "waking",
+				"epoch":             7,
+				"driver":            "gke-pod-snapshot",
+				"wakeMode":          "cold_upgrade",
+				"lastActivityAt":    minutesAgo(5),
+				"lastStateChangeAt": minutesAgo(1),
+			}
+		case "shared-b":
+			summary["sleep"] = map[string]any{
+				"sleepState": "sleeping_prep",
+				"sleepEpoch": 3,
+			}
+		case "shared-parked":
+			summary["status"] = "paused"
+			summary["sleep"] = map[string]any{
+				"sleepState": "sleeping",
+				"sleepEpoch": 9,
+			}
+		}
+	}
+
+	run := fleetWith(t, fixture, runOptions{alterSummary: alter}, "gateway", "ls")
+	expectRead(t, run)
+
+	header := strings.Fields(lineWith(t, run.stdout, "GATEWAY"))
+	for id, wantStatus := range map[string]string{
+		"iso-grace":     "sleeping",
+		"shared-a":      "waking",
+		"shared-b":      "sleeping_prep",
+		"shared-parked": "paused",
+	} {
+		row := lineWith(t, run.stdout, id)
+		fields := strings.Fields(row)
+		if len(fields) != len(header) {
+			t.Fatalf("%s: piped row split into %d fields under %d headers:\n%s", id, len(fields), len(header), run.stdout)
+		}
+		if fields[3] != wantStatus {
+			t.Fatalf("%s: status column = %q, want %q\n%s", id, fields[3], wantStatus, run.stdout)
+		}
+	}
+
+	// Awake sleep state leaves the gateway's reported readiness status intact.
+	awake := fleetWith(t, fixture, runOptions{alterSummary: func(id string, summary map[string]any) {
+		if id == "iso-grace" {
+			summary["sleep"] = map[string]any{"sleepState": "awake", "sleepEpoch": 43}
+		}
+	}}, "gateway", "ls")
+	expectRead(t, awake)
+	if fields := strings.Fields(lineWith(t, awake.stdout, "iso-grace")); fields[3] != "ready" {
+		t.Fatalf("awake gateway status = %q, want ready\n%s", fields[3], awake.stdout)
+	}
+
+	// Colouring sleep states preserves table column alignment.
+	plain := fleetWith(t, fixture, runOptions{env: map[string]string{"FORCE_COLOR": "1", "NO_COLOR": "1"}, alterSummary: alter}, "gateway", "ls")
+	coloured := fleetWith(t, fixture, runOptions{env: map[string]string{"FORCE_COLOR": "1"}, alterSummary: alter}, "gateway", "ls")
+	if got := ansiPattern.ReplaceAllString(coloured.stdout, ""); got != plain.stdout {
+		t.Fatalf("coloured sleep table misaligned:\n%s\nplain:\n%s", got, plain.stdout)
+	}
+	expectContains(t, lineWith(t, coloured.stdout, "iso-grace"), ansiYellow+"sleeping"+ansiReset)
+	expectContains(t, lineWith(t, coloured.stdout, "shared-a"), ansiYellow+"waking"+ansiReset)
+	expectContains(t, lineWith(t, coloured.stdout, "shared-b"), ansiYellow+"sleeping_prep"+ansiReset)
+
+	// --format=json preserves the sleep sub-object verbatim.
+	asJSON := fleetWith(t, fixture, runOptions{alterSummary: alter}, "gateway", "ls", "--format=json")
+	doc := decodeJSON(t, asJSON)
+	gateways := doc["gateways"].([]any)
+	found := false
+	for _, item := range gateways {
+		gw := item.(map[string]any)
+		if gw["gatewayId"] != "iso-grace" {
+			continue
+		}
+		found = true
+		sleep := gw["sleep"].(map[string]any)
+		if sleep["sleepState"] != "sleeping" || sleep["sleepEpoch"] != float64(42) || sleep["sleepDriver"] != "gke-pod-snapshot" || sleep["wakeMode"] != "snapshot" {
+			t.Fatalf("sleep JSON not preserved verbatim: %+v", sleep)
+		}
+	}
+	if !found {
+		t.Fatal("iso-grace missing from JSON output")
+	}
+}
+
+func TestGatewayInspectShowsSleepMetadataAndPreservesJSON(t *testing.T) {
+	nextWake := fixedNow.Add(30 * time.Minute).UnixMilli()
+	canonicalSleep := func(id string, summary map[string]any) {
+		if id != "iso-grace" {
+			return
+		}
+		summary["sleep"] = map[string]any{
+			"sleepState":          "sleeping",
+			"sleepEpoch":          42,
+			"sleepDriver":         "gke-pod-snapshot",
+			"wakeMode":            "snapshot",
+			"lastActivityAt":      minutesAgo(15),
+			"lastStateChangeAt":   minutesAgo(10),
+			"lastWokeAt":          minutesAgo(60),
+			"nextScheduledWakeAt": nextWake,
+			"lastSleepError":      "previous checkpoint timed out",
+		}
+	}
+
+	// Default fixture without sleep omits the Sleep section cleanly.
+	withoutSleep := fleet(t, "gateway", "inspect", "iso-grace")
+	expectRead(t, withoutSleep)
+	if strings.Contains(withoutSleep.stdout, "\nSleep\n") {
+		t.Fatalf("unexpected Sleep section without sleep metadata:\n%s", withoutSleep.stdout)
+	}
+
+	// Piped text output shows all sleep fields with absolute RFC3339 timestamps.
+	run := fleetWith(t, fixture, runOptions{alterSummary: canonicalSleep}, "gateway", "inspect", "iso-grace")
+	expectRead(t, run)
+	expectContains(t, lineWith(t, run.stdout, "status"), "sleeping")
+	expectContains(t, run.stdout, "\nSleep\n")
+	expectContains(t, lineWith(t, run.stdout, "state  "), "sleeping")
+	expectContains(t, lineWith(t, run.stdout, "epoch"), "42")
+	expectContains(t, lineWith(t, run.stdout, "driver"), "gke-pod-snapshot")
+	expectContains(t, lineWith(t, run.stdout, "wake mode"), "snapshot")
+	expectContains(t, lineWith(t, run.stdout, "last activity"), "2026-11-09T23:50:00Z")
+	expectContains(t, lineWith(t, run.stdout, "last state change"), "2026-11-09T23:55:00Z")
+	expectContains(t, lineWith(t, run.stdout, "last woke"), "2026-11-09T23:05:00Z")
+	expectContains(t, lineWith(t, run.stdout, "next scheduled wake"), "2026-11-10T00:35:00Z")
+	expectContains(t, lineWith(t, run.stdout, "last sleep error"), "previous checkpoint timed out")
+
+	// Terminal output formats relative timestamps (including future scheduled wake) and colour tones.
+	tty := fleetWith(t, fixture, runOptions{env: map[string]string{"FORCE_COLOR": "1"}, alterSummary: canonicalSleep}, "gateway", "inspect", "iso-grace")
+	expectRead(t, tty)
+	expectContains(t, tty.stdout, "15m ago")
+	expectContains(t, tty.stdout, "30m from now")
+	expectContains(t, tty.stdout, ansiRed+"previous checkpoint timed out"+ansiReset)
+
+	// Short field names (octogee-cloud sleepSummaryView: state/epoch/driver) and epoch=0 work identically.
+	shortSleep := func(id string, summary map[string]any) {
+		if id != "iso-grace" {
+			return
+		}
+		summary["sleep"] = map[string]any{
+			"state":             "awake",
+			"epoch":             0,
+			"driver":            "noop",
+			"wakeMode":          "cold_boot",
+			"lastActivityAt":    minutesAgo(2),
+			"lastStateChangeAt": minutesAgo(2),
+		}
+	}
+	shortRun := fleetWith(t, fixture, runOptions{alterSummary: shortSleep}, "gateway", "inspect", "iso-grace")
+	expectRead(t, shortRun)
+	expectContains(t, lineWith(t, shortRun.stdout, "state  "), "awake")
+	expectContains(t, lineWith(t, shortRun.stdout, "epoch"), "0")
+	expectContains(t, lineWith(t, shortRun.stdout, "driver"), "noop")
+	expectContains(t, lineWith(t, shortRun.stdout, "wake mode"), "cold_boot")
+	if strings.Contains(shortRun.stdout, "last sleep error") || strings.Contains(shortRun.stdout, "next scheduled wake") || strings.Contains(shortRun.stdout, "last woke") {
+		t.Fatalf("optional absent sleep fields should be omitted:\n%s", shortRun.stdout)
+	}
+
+	// --format=json preserves gateway.sleep verbatim.
+	asJSON := fleetWith(t, fixture, runOptions{alterSummary: canonicalSleep}, "gateway", "inspect", "iso-grace", "--format=json")
+	doc := decodeJSON(t, asJSON)
+	sleep := doc["gateway"].(map[string]any)["sleep"].(map[string]any)
+	if sleep["sleepState"] != "sleeping" || sleep["sleepEpoch"] != float64(42) || sleep["lastSleepError"] != "previous checkpoint timed out" || sleep["nextScheduledWakeAt"] != float64(nextWake) {
+		t.Fatalf("inspect JSON did not preserve sleep verbatim: %+v", sleep)
+	}
+}
+
+func TestMalformedAndHostileSleepFieldsAreHandledSafely(t *testing.T) {
+	malformed := func(id string, summary map[string]any) {
+		if id == "iso-grace" {
+			summary["sleep"] = "corrupt-sleep-payload"
+		}
+	}
+	// Malformed sleep metadata never blocks mutations or listing.
+	wakeDry := fleetWith(t, fixture, runOptions{alterSummary: malformed}, "gateway", "wake", "iso-grace")
+	expectRead(t, wakeDry)
+	wakeDry.onlyDryRun(t)
+
+	listed := fleetWith(t, fixture, runOptions{alterSummary: malformed}, "gateway", "ls")
+	expectRead(t, listed)
+	expectContains(t, lineWith(t, listed.stdout, "iso-grace"), "ready")
+
+	inspected := fleetWith(t, fixture, runOptions{alterSummary: malformed}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspected)
+	expectContains(t, inspected.stdout, `corrupt-sleep-payload`)
+
+	// Hostile escape sequences in sleep metadata are escaped before reaching the terminal.
+	hostile := func(id string, summary map[string]any) {
+		if id == "iso-grace" {
+			summary["sleep"] = map[string]any{
+				"sleepState":     "sleeping",
+				"sleepDriver":    "driver" + clearScreen,
+				"lastSleepError": "failed\x1b[31m\nforged",
+			}
+		}
+	}
+	escaped := fleetWith(t, fixture, runOptions{alterSummary: hostile}, "gateway", "inspect", "iso-grace")
+	expectRead(t, escaped)
+	expectNoControlCharacters(t, escaped.stdout)
+	expectContains(t, escaped.stdout, `driver\x1b[2J`)
+	expectContains(t, escaped.stdout, `failed\x1b[31m\x0aforged`)
+}
+
+func TestGatewayWakeAndSleepLifecycle(t *testing.T) {
+	// Invalid arguments / flags send nothing.
+	for _, args := range [][]string{
+		{"gateway", "wake", "iso-grace", "--force"},
+		{"gateway", "wake", "iso-grace", "--force", "--apply"},
+		{"gateway", "wake", "iso-grace", "extra"},
+		{"gateway", "sleep", "iso-grace", "extra"},
+		{"gateway", "wake", "iso-grace", "--reason=   "},
+		{"gateway", "sleep", "iso-grace", "--reason=   "},
+		{"gateway", "wake", "iso-grace", "--offline", "--apply"},
+		{"gateway", "sleep", "iso-grace", "--offline", "--apply"},
+	} {
+		t.Run("reject/"+strings.Join(args, " "), func(t *testing.T) {
+			expectNothingSent(t, fleet(t, args...))
+		})
+	}
+
+	// Unknown gateway is refused before any mutation or dry run.
+	for _, verb := range []string{"wake", "sleep"} {
+		run := fleet(t, "gateway", verb, "nowhere", "--apply")
+		expectRefused(t, run)
+		expectContains(t, run.stderr, `unknown gateway "nowhere"`)
+	}
+
+	// Offline prints planned request without sending a dry-run POST.
+	wakeOffline := fleet(t, "gw", "wake", "iso-grace", "--reason=operator check", "--offline")
+	expectRead(t, wakeOffline)
+	if len(wakeOffline.dryRuns()) != 0 {
+		t.Fatalf("--offline sent dry run: %+v", wakeOffline.dryRuns())
+	}
+	expectContains(t, wakeOffline.stdout, "POST /api/admin/gateways/iso-grace/wake")
+	expectContains(t, wakeOffline.stdout, `"reason": "operator check"`)
+	expectContains(t, wakeOffline.stdout, "dry run, nothing sent")
+
+	sleepOffline := fleet(t, "gw", "sleep", "iso-grace", "--reason=maintenance", "--force", "--offline")
+	expectRead(t, sleepOffline)
+	if len(sleepOffline.dryRuns()) != 0 {
+		t.Fatalf("--offline sent dry run: %+v", sleepOffline.dryRuns())
+	}
+	expectContains(t, sleepOffline.stdout, "POST /api/admin/gateways/iso-grace/sleep")
+	expectContains(t, sleepOffline.stdout, `"force": true`)
+	expectContains(t, sleepOffline.stdout, `"reason": "maintenance"`)
+	expectContains(t, sleepOffline.stdout, "--force bypasses active-work checks")
+	expectContains(t, sleepOffline.stdout, "dry run, nothing sent")
+
+	// Dry run by default checks with Admin API without mutating.
+	sleepDry := fleet(t, "gateway", "sleep", "iso-grace", "--force")
+	expectRead(t, sleepDry)
+	dryReq := sleepDry.onlyDryRun(t)
+	if dryReq.Method != http.MethodPost || dryReq.Path != "/api/admin/gateways/iso-grace/sleep" || !reflect.DeepEqual(dryReq.Body, map[string]any{"force": true}) {
+		t.Fatalf("unexpected sleep dry-run request: %+v", dryReq)
+	}
+	expectContains(t, sleepDry.stdout, "forced: yes")
+	expectContains(t, sleepDry.stdout, "dry run, nothing changed")
+
+	// --force warning goes to stderr in --format=json mode.
+	sleepDryJSON := fleet(t, "gateway", "sleep", "iso-grace", "--force", "--reason=drain", "--format=json")
+	doc := decodeJSON(t, sleepDryJSON)
+	if doc["dryRun"] != true || doc["checked"] != true {
+		t.Fatalf("unexpected sleep dry-run JSON: %+v", doc)
+	}
+	reqDoc := doc["request"].(map[string]any)
+	if reqDoc["method"] != "POST" || reqDoc["path"] != "/api/admin/gateways/iso-grace/sleep" {
+		t.Fatalf("unexpected request doc: %+v", reqDoc)
+	}
+	expectContains(t, sleepDryJSON.stderr, "--force bypasses active-work checks")
+
+	// --apply sends idempotency key and reports operation id + follow-up command.
+	wakeApplied := fleet(t, "gateway", "wake", "iso-grace", "--reason=support", "--idempotency-key=wake-1", "--apply")
+	if wakeApplied.exit != 0 {
+		t.Fatalf("exit %d: %s", wakeApplied.exit, wakeApplied.stderr)
+	}
+	mut := wakeApplied.mutations()
+	if len(mut) != 1 || mut[0].Path != "/api/admin/gateways/iso-grace/wake" || mut[0].idempotencyKey != "wake-1" || !reflect.DeepEqual(mut[0].Body, map[string]any{"reason": "support"}) {
+		t.Fatalf("unexpected wake mutation: %+v", mut)
+	}
+	expectContains(t, wakeApplied.stdout, "applied: wake of iso-grace queued")
+	expectContains(t, wakeApplied.stdout, "operation op-wake")
+	expectContains(t, wakeApplied.stdout, "ops inspect op-wake")
+
+	sleepAppliedJSON := fleet(t, "gateway", "sleep", "iso-grace", "--reason=idle-sweep", "--format=json", "--apply")
+	appliedDoc := decodeJSON(t, sleepAppliedJSON)
+	if appliedDoc["dryRun"] != false {
+		t.Fatalf("expected dryRun=false: %+v", appliedDoc)
+	}
+	resp := appliedDoc["response"].(map[string]any)
+	if resp["gatewayId"] != "iso-grace" || resp["sleepState"] != "sleeping_prep" || resp["operationId"] != "op-sleep" {
+		t.Fatalf("unexpected sleep applied response: %+v", resp)
+	}
+
+	// Admin API refusal on dry run and apply surfaces status, code and message.
+	dryRefused := fleetWith(t, fixture, runOptions{refuseDryRunWith: http.StatusConflict, errorCode: "gateway_not_wakeable", errorMessage: "gateway is preparing to sleep"}, "gateway", "wake", "iso-grace")
+	expectRefused(t, dryRefused)
+	expectContains(t, dryRefused.stderr, "would refuse this request (409 gateway_not_wakeable): gateway is preparing to sleep")
+
+	applyRefused := fleetWith(t, fixture, runOptions{refuseApplyWith: http.StatusConflict, errorCode: "busy", errorMessage: "1 active terminal session"}, "gateway", "sleep", "iso-grace", "--apply")
+	if applyRefused.exit == 0 {
+		t.Fatalf("expected sleep conflict failure:\n%s", applyRefused.stdout)
+	}
+	expectContains(t, applyRefused.stderr, "409 busy): 1 active terminal session")
 }

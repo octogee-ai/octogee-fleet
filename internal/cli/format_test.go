@@ -19,6 +19,10 @@ var dataCommands = [][]string{
 	{"release", "status"},
 	{"gateway", "restart", "shared-a"},
 	{"gateway", "restart", "shared-a", "--offline"},
+	{"gateway", "wake", "iso-grace"},
+	{"gateway", "wake", "iso-grace", "--apply"},
+	{"gateway", "sleep", "iso-grace"},
+	{"gateway", "sleep", "iso-grace", "--force", "--apply"},
 	{"gateway", "park", "shared-a", "--apply"},
 	{"user", "assign", "ada", "--to=shared-a"},
 }

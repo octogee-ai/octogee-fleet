@@ -12,16 +12,19 @@ import (
 )
 
 const (
-	classIsolated  = "isolated"
-	statusRunning  = "running"
-	statusPaused   = "paused"
-	statusRetired  = "retired"
-	driftHealthy   = "healthy"
-	driftInFlight  = "in-flight"
-	driftUnmounted = "assigned-not-mounted"
-	driftOrphan    = "mounted-orphan"
-	driftPointer   = "pointer-drift"
-	driftMissing   = "missing-gateway"
+	classIsolated          = "isolated"
+	statusRunning          = "running"
+	statusPaused           = "paused"
+	statusRetired          = "retired"
+	sleepStateSleeping     = "sleeping"
+	sleepStateWaking       = "waking"
+	sleepStateSleepingPrep = "sleeping_prep"
+	driftHealthy           = "healthy"
+	driftInFlight          = "in-flight"
+	driftUnmounted         = "assigned-not-mounted"
+	driftOrphan            = "mounted-orphan"
+	driftPointer           = "pointer-drift"
+	driftMissing           = "missing-gateway"
 )
 
 type gatewaySummary struct {
@@ -47,8 +50,76 @@ type gatewaySummary struct {
 		Generation int    `json:"generation"`
 		LeaseID    string `json:"leaseId"`
 	}] `json:"disposableRuntime"`
+	Sleep lenient[*sleepSummary] `json:"sleep"`
 
 	record json.RawMessage
+}
+
+// sleepSummary holds optional sleep/wake metadata returned by the Admin API.
+// It accepts both canonical (sleepState/sleepEpoch/sleepDriver) and short
+// (state/epoch/driver) field names.
+type sleepSummary struct {
+	SleepState          looseText       `json:"sleepState"`
+	State               looseText       `json:"state"`
+	SleepEpoch          lenient[*int64] `json:"sleepEpoch"`
+	Epoch               lenient[*int64] `json:"epoch"`
+	SleepDriver         looseText       `json:"sleepDriver"`
+	Driver              looseText       `json:"driver"`
+	WakeMode            looseText       `json:"wakeMode"`
+	LastActivityAt      instant         `json:"lastActivityAt"`
+	LastStateChangeAt   instant         `json:"lastStateChangeAt"`
+	LastWokeAt          instant         `json:"lastWokeAt"`
+	NextScheduledWakeAt instant         `json:"nextScheduledWakeAt"`
+	LastSleepError      looseText       `json:"lastSleepError"`
+}
+
+func (s *sleepSummary) state() string {
+	if s == nil {
+		return ""
+	}
+	if s.SleepState != "" {
+		return string(s.SleepState)
+	}
+	return string(s.State)
+}
+
+func (s *sleepSummary) driver() string {
+	if s == nil {
+		return ""
+	}
+	if s.SleepDriver != "" {
+		return string(s.SleepDriver)
+	}
+	return string(s.Driver)
+}
+
+func (s *sleepSummary) epoch() string {
+	if s == nil {
+		return ""
+	}
+	if s.SleepEpoch.ok && s.SleepEpoch.value != nil {
+		return strconv.FormatInt(*s.SleepEpoch.value, 10)
+	}
+	if text := s.SleepEpoch.unreadable(); text != "" {
+		return text
+	}
+	if s.Epoch.ok && s.Epoch.value != nil {
+		return strconv.FormatInt(*s.Epoch.value, 10)
+	}
+	return s.Epoch.unreadable()
+}
+
+// displayStatus projects non-awake sleep states into the gateway status column
+// while leaving paused and retired gateways untouched.
+func (g gatewaySummary) displayStatus() string {
+	status := string(g.Status)
+	if g.Sleep.ok && g.Sleep.value != nil && status != statusPaused && status != statusRetired && g.DesiredStatus != statusPaused && g.DesiredStatus != statusRetired {
+		switch state := g.Sleep.value.state(); state {
+		case sleepStateSleeping, sleepStateWaking, sleepStateSleepingPrep:
+			return state
+		}
+	}
+	return status
 }
 
 // mounted is the number of mounted users, or ? when the list is unreadable.
@@ -130,10 +201,11 @@ type gatewayDetails struct {
 	} `json:"mountedUsers"`
 	RecentOperations []operationView `json:"recentOperations"`
 	Control          struct {
-		DesiredRelease *int     `json:"desiredRelease"`
-		LiveRelease    *int     `json:"liveRelease"`
-		SizingTier     string   `json:"sizingTier"`
-		VM             *vmState `json:"vm"`
+		DesiredRelease *int                   `json:"desiredRelease"`
+		LiveRelease    *int                   `json:"liveRelease"`
+		SizingTier     string                 `json:"sizingTier"`
+		VM             *vmState               `json:"vm"`
+		Sleep          lenient[*sleepSummary] `json:"sleep"`
 	} `json:"control"`
 
 	record   json.RawMessage

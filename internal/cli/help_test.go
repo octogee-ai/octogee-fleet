@@ -165,3 +165,24 @@ func TestHelpCoversOperatorConvergenceCommands(t *testing.T) {
 	expectContains(t, release.stdout, "--expected-gateway=<gateway>")
 	expectContains(t, release.stdout, "--apply")
 }
+
+func TestHelpCoversGatewayWakeAndSleep(t *testing.T) {
+	for _, argv := range [][]string{{"help", "gateway", "wake"}, {"help", "gw", "wake"}, {"gateway", "wake", "--help"}} {
+		run := fleetWithoutEnvironment(t, argv...)
+		expectHelp(t, run)
+		expectContains(t, run.stdout, "gateway wake <gateway> [--reason=<why>]")
+		expectContains(t, run.stdout, "--reason=<why>")
+		expectContains(t, run.stdout, "--apply")
+		if strings.Contains(run.stdout, "--force") {
+			t.Fatalf("gateway wake help unexpectedly listed --force:\n%s", run.stdout)
+		}
+	}
+	for _, argv := range [][]string{{"help", "gateway", "sleep"}, {"help", "gw", "sleep"}, {"gateway", "sleep", "--help"}} {
+		run := fleetWithoutEnvironment(t, argv...)
+		expectHelp(t, run)
+		expectContains(t, run.stdout, "gateway sleep <gateway> [--reason=<why>] [--force]")
+		expectContains(t, run.stdout, "--reason=<why>")
+		expectContains(t, run.stdout, "--force")
+		expectContains(t, run.stdout, "--apply")
+	}
+}

@@ -13,6 +13,8 @@ func TestCompletionScriptsParseInTheirShells(t *testing.T) {
 			run := fleetWithoutEnvironment(t, "completion", shell)
 			expectHelp(t, run)
 			expectContains(t, run.stdout, "gateway")
+			expectContains(t, run.stdout, "wake")
+			expectContains(t, run.stdout, "sleep")
 			expectContains(t, run.stdout, "replace-vm")
 			expectContains(t, run.stdout, "quarantine-orphaned-agents")
 			expectContains(t, run.stdout, "retire-owned")
