@@ -242,10 +242,12 @@ func TestBearerRefreshFailureDoesNotSendExpiredToken(t *testing.T) {
 }
 
 func TestErrorCodeReasonAndDryRunCapabilities(t *testing.T) {
+	var captured *http.Request
 	client := &Client{
 		Origin: "https://admin.example",
 		Token:  func(context.Context) (string, error) { return "tok", nil },
 		HTTP: doerFunc(func(r *http.Request) (*http.Response, error) {
+			captured = r
 			if r.URL.Path == "/api/admin/gateways" {
 				h := http.Header{}
 				h.Add(capabilitiesHeader, DryRun)
@@ -279,7 +281,10 @@ func TestErrorCodeReasonAndDryRunCapabilities(t *testing.T) {
 		t.Fatalf("unexpected dry-run request: %+v", dry)
 	}
 
-	_, err := client.Send(context.Background(), Request{Method: http.MethodPost, Path: Path("users", "u-ada", "restore-serving")})
+	_, err := client.Send(context.Background(), dry)
+	if captured == nil || captured.URL.Query().Get(dryRunParameter) != "true" || captured.Header.Get("Idempotency-Key") != "" {
+		t.Fatalf("expected wire request to retain dryRun=true and omit Idempotency-Key, got %+v", captured)
+	}
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) {
 		t.Fatalf("expected *HTTPError, got %T (%v)", err, err)
