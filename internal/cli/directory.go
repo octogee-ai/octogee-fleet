@@ -54,7 +54,7 @@ type gatewaySummary struct {
 	Sizing lenient[*struct {
 		Tier looseText `json:"tier"`
 	}] `json:"sizing"`
-	AllowPasswordlessSudo *bool `json:"allowPasswordlessSudo"`
+	AllowPasswordlessSudo lenient[*bool] `json:"allowPasswordlessSudo"`
 	DisposableRuntime     lenient[*struct {
 		OwnerUID   string `json:"ownerUid"`
 		Generation int    `json:"generation"`
@@ -211,7 +211,7 @@ type controlRuntime struct {
 }
 
 type accessSpec struct {
-	AllowPasswordlessSudo *bool `json:"allowPasswordlessSudo"`
+	AllowPasswordlessSudo lenient[*bool] `json:"allowPasswordlessSudo"`
 }
 
 type gatewayDetails struct {
@@ -230,7 +230,7 @@ type gatewayDetails struct {
 		Namespace             looseText                `json:"namespace"`
 		VM                    *vmState                 `json:"vm"`
 		Runtime               lenient[*controlRuntime] `json:"runtime"`
-		AllowPasswordlessSudo *bool                    `json:"allowPasswordlessSudo"`
+		AllowPasswordlessSudo lenient[*bool]           `json:"allowPasswordlessSudo"`
 		UserAccess            lenient[*accessSpec]     `json:"userAccess"`
 		BuilderAccess         lenient[*accessSpec]     `json:"builderAccess"`
 		Sleep                 lenient[*sleepSummary]   `json:"sleep"`
@@ -271,24 +271,43 @@ func (d gatewayDetails) namespace(gateway gatewaySummary) string {
 	return ""
 }
 
+func sudoDisplay(flag lenient[*bool]) (string, bool) {
+	if flag.ok && flag.value != nil {
+		if *flag.value {
+			return "enabled", true
+		}
+		return "disabled", true
+	}
+	if text := flag.unreadable(); text != "" {
+		return text, true
+	}
+	return "", false
+}
+
+func accessSudoDisplay(spec lenient[*accessSpec]) (string, bool) {
+	if spec.ok && spec.value != nil {
+		return sudoDisplay(spec.value.AllowPasswordlessSudo)
+	}
+	if text := spec.unreadable(); text != "" {
+		return text, true
+	}
+	return "", false
+}
+
 func (d gatewayDetails) passwordlessSudo(gateway gatewaySummary) string {
-	var flag *bool
-	switch {
-	case d.Control.AllowPasswordlessSudo != nil:
-		flag = d.Control.AllowPasswordlessSudo
-	case d.Control.BuilderAccess.ok && d.Control.BuilderAccess.value != nil && d.Control.BuilderAccess.value.AllowPasswordlessSudo != nil:
-		flag = d.Control.BuilderAccess.value.AllowPasswordlessSudo
-	case d.Control.UserAccess.ok && d.Control.UserAccess.value != nil && d.Control.UserAccess.value.AllowPasswordlessSudo != nil:
-		flag = d.Control.UserAccess.value.AllowPasswordlessSudo
-	case gateway.AllowPasswordlessSudo != nil:
-		flag = gateway.AllowPasswordlessSudo
-	default:
-		return ""
+	if text, ok := sudoDisplay(d.Control.AllowPasswordlessSudo); ok {
+		return text
 	}
-	if *flag {
-		return "enabled"
+	if text, ok := accessSudoDisplay(d.Control.BuilderAccess); ok {
+		return text
 	}
-	return "disabled"
+	if text, ok := accessSudoDisplay(d.Control.UserAccess); ok {
+		return text
+	}
+	if text, ok := sudoDisplay(gateway.AllowPasswordlessSudo); ok {
+		return text
+	}
+	return ""
 }
 
 func isNullOrEmptyJSON(raw json.RawMessage) bool {

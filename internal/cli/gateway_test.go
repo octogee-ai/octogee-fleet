@@ -886,9 +886,10 @@ func TestGatewayWakeAndSleepLifecycle(t *testing.T) {
 
 func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	goSummary := func(id string, summary map[string]any) {
-		summary["sizing"] = map[string]any{"tier": "s"}
+		summary["sizing"] = map[string]any{"tier": "medium"}
 		if id == "iso-grace" {
-			summary["kubernetes"] = map[string]any{"namespace": "octogee-gateways", "status": "ready"}
+			delete(summary, "namespace")
+			summary["kubernetes"] = map[string]any{"namespace": "octogee-summary-ns", "status": "ready"}
 		}
 	}
 	goDetails := func(id string, details map[string]any) {
@@ -896,19 +897,23 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 			return
 		}
 		// Match fleet-controller/go/internal/adminapi/routes_gateways.go:
-		// mountedUsers uses slug without username, control nests FleetRegistryRecord under runtime.
+		// mountedUsers uses slug without username (with a UID unrelated to slug),
+		// and control nests FleetRegistryRecord under runtime without sizingTier.
 		details["mountedUsers"] = []map[string]any{
-			{"uid": "u-grace", "slug": "grace", "gatewayId": "iso-grace"},
+			{"uid": "uid-1042", "slug": "grace", "gatewayId": "iso-grace"},
 		}
-		vm := details["control"].(map[string]any)["vm"]
-		delete(details["control"].(map[string]any), "vm")
-		details["control"].(map[string]any)["runtime"] = map[string]any{
+		control := details["control"].(map[string]any)
+		delete(control, "sizingTier")
+		delete(control, "namespace")
+		vm := control["vm"]
+		delete(control, "vm")
+		control["runtime"] = map[string]any{
 			"gatewayId":  "iso-grace",
 			"runtime":    "gce-vm",
-			"kubernetes": map[string]any{"namespace": "octogee-gateways", "status": "ready"},
+			"kubernetes": map[string]any{"namespace": "octogee-runtime-ns", "status": "ready"},
 			"vm":         vm,
 		}
-		details["control"].(map[string]any)["builderAccess"] = map[string]any{
+		control["builderAccess"] = map[string]any{
 			"controlUiEnabled":      true,
 			"allowPasswordlessSudo": true,
 		}
@@ -920,13 +925,33 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 
 	inspected := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: goDetails}, "gateway", "inspect", "iso-grace")
 	expectRead(t, inspected)
-	expectContains(t, lineWith(t, inspected.stdout, "namespace"), "octogee-gateways")
-	expectContains(t, lineWith(t, inspected.stdout, "sizing"), "s")
+	if fields := strings.Fields(lineWith(t, inspected.stdout, "namespace")); len(fields) != 2 || fields[1] != "octogee-runtime-ns" {
+		t.Fatalf("expected runtime namespace precedence octogee-runtime-ns, got %v\n%s", fields, inspected.stdout)
+	}
+	if fields := strings.Fields(lineWith(t, inspected.stdout, "sizing")); len(fields) != 2 || fields[1] != "medium" {
+		t.Fatalf("expected summary sizing fallback medium, got %v\n%s", fields, inspected.stdout)
+	}
 	expectContains(t, lineWith(t, inspected.stdout, "vm  "), "suspended(idle)")
 	expectContains(t, lineWith(t, inspected.stdout, "passwordless sudo"), "enabled")
-	expectContains(t, lineWith(t, inspected.stdout, "u-grace"), "grace")
+	if fields := strings.Fields(lineWith(t, inspected.stdout, "uid-1042")); len(fields) < 2 || fields[0] != "grace" {
+		t.Fatalf("expected mounted user first column grace for uid-1042, got %v\n%s", fields, inspected.stdout)
+	}
 
-	// When allowPasswordlessSudo is explicitly false on userAccess, inspect reports disabled.
+	// Summary-only namespace fallback when details omit control.namespace and control.runtime.kubernetes.
+	summaryOnlyNamespace := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			runtimeMap := details["control"].(map[string]any)["runtime"].(map[string]any)
+			delete(runtimeMap, "kubernetes")
+		}
+	}
+	inspectedSummaryNS := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: summaryOnlyNamespace}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedSummaryNS)
+	if fields := strings.Fields(lineWith(t, inspectedSummaryNS.stdout, "namespace")); len(fields) != 2 || fields[1] != "octogee-summary-ns" {
+		t.Fatalf("expected summary namespace fallback octogee-summary-ns, got %v\n%s", fields, inspectedSummaryNS.stdout)
+	}
+
+	// When allowPasswordlessSudo is explicitly false on userAccess or summary, inspect reports disabled.
 	disabledSudo := func(id string, details map[string]any) {
 		goDetails(id, details)
 		if id == "iso-grace" {
@@ -938,15 +963,48 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	expectRead(t, inspectedDisabled)
 	expectContains(t, lineWith(t, inspectedDisabled.stdout, "passwordless sudo"), "disabled")
 
+	summaryFalseSudo := func(id string, summary map[string]any) {
+		goSummary(id, summary)
+		if id == "iso-grace" {
+			summary["allowPasswordlessSudo"] = false
+		}
+	}
+	noControlSudo := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			delete(details["control"].(map[string]any), "builderAccess")
+		}
+	}
+	inspectedSummaryFalse := fleetWith(t, fixture, runOptions{alterSummary: summaryFalseSudo, alterDetails: noControlSudo}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedSummaryFalse)
+	expectContains(t, lineWith(t, inspectedSummaryFalse.stdout, "passwordless sudo"), "disabled")
+
+	// Non-boolean allowPasswordlessSudo on summary decodes leniently without blocking directory reads or mutations.
+	oddSudoSummary := func(id string, summary map[string]any) {
+		goSummary(id, summary)
+		summary["allowPasswordlessSudo"] = "unexpected-value"
+	}
+	listedOddSudo := fleetWith(t, fixture, runOptions{alterSummary: oddSudoSummary, alterDetails: noControlSudo}, "gateway", "ls")
+	expectRead(t, listedOddSudo)
+	sleepMutationWithOddSudo := fleetWith(t, fixture, runOptions{alterSummary: oddSudoSummary, alterDetails: noControlSudo}, "gateway", "sleep", "iso-grace", "--apply")
+	if sleepMutationWithOddSudo.exit != 0 {
+		t.Fatalf("expected sleep mutation to succeed despite odd allowPasswordlessSudo:\nstdout:\n%s\nstderr:\n%s", sleepMutationWithOddSudo.stdout, sleepMutationWithOddSudo.stderr)
+	}
+	inspectedOddSudo := fleetWith(t, fixture, runOptions{alterSummary: oddSudoSummary, alterDetails: noControlSudo}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedOddSudo)
+	expectContains(t, lineWith(t, inspectedOddSudo.stdout, "passwordless sudo"), `"unexpected-value"`)
+
 	// Legacy string control.runtime alongside top-level control.vm decodes cleanly.
 	stringRuntime := func(id string, details map[string]any) {
 		if id == "iso-grace" {
 			details["control"].(map[string]any)["runtime"] = "gce-vm"
-			details["control"].(map[string]any)["sizingTier"] = "s"
+			details["control"].(map[string]any)["sizingTier"] = "large"
 		}
 	}
 	inspectedStringRuntime := fleetWith(t, fixture, runOptions{alterDetails: stringRuntime}, "gateway", "inspect", "iso-grace")
 	expectRead(t, inspectedStringRuntime)
 	expectContains(t, lineWith(t, inspectedStringRuntime.stdout, "vm  "), "suspended(idle)")
-	expectContains(t, lineWith(t, inspectedStringRuntime.stdout, "sizing"), "s")
+	if fields := strings.Fields(lineWith(t, inspectedStringRuntime.stdout, "sizing")); len(fields) != 2 || fields[1] != "large" {
+		t.Fatalf("expected control sizingTier large, got %v\n%s", fields, inspectedStringRuntime.stdout)
+	}
 }
