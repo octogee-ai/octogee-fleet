@@ -314,7 +314,7 @@ func (d gatewayDetails) passwordlessSudo(gateway gatewaySummary) string {
 		}
 		return ""
 	}
-	if gOK && (!bOK || !uOK || gText != bText || gText != uText) {
+	if gOK {
 		parts = append(parts, "gateway "+gText)
 	}
 	return strings.Join(parts, ", ")

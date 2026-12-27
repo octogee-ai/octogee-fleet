@@ -282,8 +282,9 @@ func TestErrorCodeReasonAndDryRunCapabilities(t *testing.T) {
 	}
 
 	_, err := client.Send(context.Background(), dry)
-	if captured == nil || captured.URL.Query().Get(dryRunParameter) != "true" || captured.Header.Get("Idempotency-Key") != "" {
-		t.Fatalf("expected wire request to retain dryRun=true and omit Idempotency-Key, got %+v", captured)
+	_, hasIdempotencyHeader := map[string][]string(captured.Header)[http.CanonicalHeaderKey("Idempotency-Key")]
+	if captured == nil || captured.URL.Query().Get(dryRunParameter) != "true" || hasIdempotencyHeader {
+		t.Fatalf("expected wire request to retain dryRun=true and omit Idempotency-Key header, got %+v", captured)
 	}
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) {

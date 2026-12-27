@@ -1017,6 +1017,21 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 		t.Fatalf("expected conflicting top-level sudo field %q, got %q", "builder enabled, user disabled, gateway disabled", got)
 	}
 
+	allThreeEnabled := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["allowPasswordlessSudo"] = true
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": true}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": true}
+		}
+	}
+	inspectedAllThreeEnabled := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: allThreeEnabled}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedAllThreeEnabled)
+	if got := sudoField(inspectedAllThreeEnabled.stdout); got != "builder enabled, user enabled, gateway enabled" {
+		t.Fatalf("expected all-three-enabled sudo field %q, got %q", "builder enabled, user enabled, gateway enabled", got)
+	}
+
 	summaryFalseSudo := func(id string, summary map[string]any) {
 		goSummary(id, summary)
 		if id == "iso-grace" {
