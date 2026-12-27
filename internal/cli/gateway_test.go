@@ -931,8 +931,15 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	if fields := strings.Fields(lineWith(t, inspected.stdout, "sizing")); len(fields) != 2 || fields[1] != "medium" {
 		t.Fatalf("expected summary sizing fallback medium, got %v\n%s", fields, inspected.stdout)
 	}
+	sudoField := func(stdout string) string {
+		line := strings.TrimSpace(lineWith(t, stdout, "passwordless sudo"))
+		return strings.TrimSpace(strings.TrimPrefix(line, "passwordless sudo"))
+	}
+
 	expectContains(t, lineWith(t, inspected.stdout, "vm  "), "suspended(idle)")
-	expectContains(t, lineWith(t, inspected.stdout, "passwordless sudo"), "enabled")
+	if got := sudoField(inspected.stdout); got != "builder enabled" {
+		t.Fatalf("expected builder-only sudo field %q, got %q\n%s", "builder enabled", got, inspected.stdout)
+	}
 	if fields := strings.Fields(lineWith(t, inspected.stdout, "uid-1042")); len(fields) < 2 || fields[0] != "grace" {
 		t.Fatalf("expected mounted user first column grace for uid-1042, got %v\n%s", fields, inspected.stdout)
 	}
@@ -951,7 +958,7 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 		t.Fatalf("expected summary namespace fallback octogee-summary-ns, got %v\n%s", fields, inspectedSummaryNS.stdout)
 	}
 
-	// When allowPasswordlessSudo is explicitly false on userAccess or summary, inspect reports disabled.
+	// When allowPasswordlessSudo is explicitly false on userAccess alone, inspect reports the user scope explicitly.
 	disabledSudo := func(id string, details map[string]any) {
 		goDetails(id, details)
 		if id == "iso-grace" {
@@ -961,7 +968,9 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	}
 	inspectedDisabled := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: disabledSudo}, "gateway", "inspect", "iso-grace")
 	expectRead(t, inspectedDisabled)
-	expectContains(t, lineWith(t, inspectedDisabled.stdout, "passwordless sudo"), "disabled")
+	if got := sudoField(inspectedDisabled.stdout); got != "user disabled" {
+		t.Fatalf("expected user-only sudo field %q, got %q\n%s", "user disabled", got, inspectedDisabled.stdout)
+	}
 
 	// When both builderAccess and userAccess carry allowPasswordlessSudo, inspect displays both scopes.
 	mixedBuilderOffUserOn := func(id string, details map[string]any) {
@@ -974,7 +983,9 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	}
 	inspectedBuilderOffUserOn := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: mixedBuilderOffUserOn}, "gateway", "inspect", "iso-grace")
 	expectRead(t, inspectedBuilderOffUserOn)
-	expectContains(t, lineWith(t, inspectedBuilderOffUserOn.stdout, "passwordless sudo"), "builder disabled, user enabled")
+	if got := sudoField(inspectedBuilderOffUserOn.stdout); got != "builder disabled, user enabled" {
+		t.Fatalf("expected mixed sudo field %q, got %q", "builder disabled, user enabled", got)
+	}
 
 	mixedBuilderOnUserOff := func(id string, details map[string]any) {
 		goDetails(id, details)
@@ -986,7 +997,25 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	}
 	inspectedBuilderOnUserOff := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: mixedBuilderOnUserOff}, "gateway", "inspect", "iso-grace")
 	expectRead(t, inspectedBuilderOnUserOff)
-	expectContains(t, lineWith(t, inspectedBuilderOnUserOff.stdout, "passwordless sudo"), "builder enabled, user disabled")
+	if got := sudoField(inspectedBuilderOnUserOff.stdout); got != "builder enabled, user disabled" {
+		t.Fatalf("expected mixed sudo field %q, got %q", "builder enabled, user disabled", got)
+	}
+
+	// A conflicting top-level or summary gateway flag never hides scoped permissions.
+	conflictingTopLevel := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["allowPasswordlessSudo"] = false
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": true}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": false}
+		}
+	}
+	inspectedConflictingTopLevel := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: conflictingTopLevel}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedConflictingTopLevel)
+	if got := sudoField(inspectedConflictingTopLevel.stdout); got != "builder enabled, user disabled, gateway disabled" {
+		t.Fatalf("expected conflicting top-level sudo field %q, got %q", "builder enabled, user disabled, gateway disabled", got)
+	}
 
 	summaryFalseSudo := func(id string, summary map[string]any) {
 		goSummary(id, summary)
@@ -1002,7 +1031,9 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	}
 	inspectedSummaryFalse := fleetWith(t, fixture, runOptions{alterSummary: summaryFalseSudo, alterDetails: noControlSudo}, "gateway", "inspect", "iso-grace")
 	expectRead(t, inspectedSummaryFalse)
-	expectContains(t, lineWith(t, inspectedSummaryFalse.stdout, "passwordless sudo"), "disabled")
+	if got := sudoField(inspectedSummaryFalse.stdout); got != "disabled" {
+		t.Fatalf("expected summary-only sudo field %q, got %q", "disabled", got)
+	}
 
 	// Non-boolean allowPasswordlessSudo on summary decodes leniently without blocking directory reads or mutations.
 	oddSudoSummary := func(id string, summary map[string]any) {

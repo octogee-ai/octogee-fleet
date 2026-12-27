@@ -295,23 +295,29 @@ func accessSudoDisplay(spec lenient[*accessSpec]) (string, bool) {
 }
 
 func (d gatewayDetails) passwordlessSudo(gateway gatewaySummary) string {
-	if text, ok := sudoDisplay(d.Control.AllowPasswordlessSudo); ok {
-		return text
-	}
 	bText, bOK := accessSudoDisplay(d.Control.BuilderAccess)
 	uText, uOK := accessSudoDisplay(d.Control.UserAccess)
-	switch {
-	case bOK && uOK:
-		return "builder " + bText + ", user " + uText
-	case bOK:
-		return bText
-	case uOK:
-		return uText
+	gText, gOK := sudoDisplay(d.Control.AllowPasswordlessSudo)
+	if !gOK {
+		gText, gOK = sudoDisplay(gateway.AllowPasswordlessSudo)
 	}
-	if text, ok := sudoDisplay(gateway.AllowPasswordlessSudo); ok {
-		return text
+	var parts []string
+	if bOK {
+		parts = append(parts, "builder "+bText)
 	}
-	return ""
+	if uOK {
+		parts = append(parts, "user "+uText)
+	}
+	if len(parts) == 0 {
+		if gOK {
+			return gText
+		}
+		return ""
+	}
+	if gOK && (!bOK || !uOK || gText != bText || gText != uText) {
+		parts = append(parts, "gateway "+gText)
+	}
+	return strings.Join(parts, ", ")
 }
 
 func isNullOrEmptyJSON(raw json.RawMessage) bool {
