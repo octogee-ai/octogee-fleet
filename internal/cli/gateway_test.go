@@ -883,3 +883,226 @@ func TestGatewayWakeAndSleepLifecycle(t *testing.T) {
 	}
 	expectContains(t, applyRefused.stderr, "409 busy): 1 active terminal session")
 }
+
+func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
+	goSummary := func(id string, summary map[string]any) {
+		summary["sizing"] = map[string]any{"tier": "medium"}
+		if id == "iso-grace" {
+			delete(summary, "namespace")
+			summary["kubernetes"] = map[string]any{"namespace": "octogee-summary-ns", "status": "ready"}
+		}
+	}
+	goDetails := func(id string, details map[string]any) {
+		if id != "iso-grace" {
+			return
+		}
+		// Match fleet-controller/go/internal/adminapi/routes_gateways.go:
+		// mountedUsers uses slug without username (with a UID unrelated to slug),
+		// and control nests FleetRegistryRecord under runtime without sizingTier.
+		details["mountedUsers"] = []map[string]any{
+			{"uid": "uid-1042", "slug": "grace", "gatewayId": "iso-grace"},
+		}
+		control := details["control"].(map[string]any)
+		delete(control, "sizingTier")
+		delete(control, "namespace")
+		vm := control["vm"]
+		delete(control, "vm")
+		control["runtime"] = map[string]any{
+			"gatewayId":  "iso-grace",
+			"runtime":    "gce-vm",
+			"kubernetes": map[string]any{"namespace": "octogee-runtime-ns", "status": "ready"},
+			"vm":         vm,
+		}
+		control["builderAccess"] = map[string]any{
+			"controlUiEnabled":      true,
+			"allowPasswordlessSudo": true,
+		}
+	}
+
+	listed := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: goDetails}, "gateway", "ls")
+	expectRead(t, listed)
+	expectContains(t, lineWith(t, listed.stdout, "iso-grace"), "suspended(idle)")
+
+	inspected := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: goDetails}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspected)
+	if fields := strings.Fields(lineWith(t, inspected.stdout, "namespace")); len(fields) != 2 || fields[1] != "octogee-runtime-ns" {
+		t.Fatalf("expected runtime namespace precedence octogee-runtime-ns, got %v\n%s", fields, inspected.stdout)
+	}
+	if fields := strings.Fields(lineWith(t, inspected.stdout, "sizing")); len(fields) != 2 || fields[1] != "medium" {
+		t.Fatalf("expected summary sizing fallback medium, got %v\n%s", fields, inspected.stdout)
+	}
+	sudoField := func(stdout string) string {
+		line := strings.TrimSpace(lineWith(t, stdout, "passwordless sudo"))
+		return strings.TrimSpace(strings.TrimPrefix(line, "passwordless sudo"))
+	}
+
+	expectContains(t, lineWith(t, inspected.stdout, "vm  "), "suspended(idle)")
+	if got := sudoField(inspected.stdout); got != "builder enabled" {
+		t.Fatalf("expected builder-only sudo field %q, got %q\n%s", "builder enabled", got, inspected.stdout)
+	}
+	if fields := strings.Fields(lineWith(t, inspected.stdout, "uid-1042")); len(fields) < 2 || fields[0] != "grace" {
+		t.Fatalf("expected mounted user first column grace for uid-1042, got %v\n%s", fields, inspected.stdout)
+	}
+
+	// Summary-only namespace fallback when details omit control.namespace and control.runtime.kubernetes.
+	summaryOnlyNamespace := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			runtimeMap := details["control"].(map[string]any)["runtime"].(map[string]any)
+			delete(runtimeMap, "kubernetes")
+		}
+	}
+	inspectedSummaryNS := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: summaryOnlyNamespace}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedSummaryNS)
+	if fields := strings.Fields(lineWith(t, inspectedSummaryNS.stdout, "namespace")); len(fields) != 2 || fields[1] != "octogee-summary-ns" {
+		t.Fatalf("expected summary namespace fallback octogee-summary-ns, got %v\n%s", fields, inspectedSummaryNS.stdout)
+	}
+
+	// When allowPasswordlessSudo is explicitly false on userAccess alone, inspect reports the user scope explicitly.
+	disabledSudo := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			delete(details["control"].(map[string]any), "builderAccess")
+			details["control"].(map[string]any)["userAccess"] = map[string]any{"allowPasswordlessSudo": false}
+		}
+	}
+	inspectedDisabled := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: disabledSudo}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedDisabled)
+	if got := sudoField(inspectedDisabled.stdout); got != "user disabled" {
+		t.Fatalf("expected user-only sudo field %q, got %q\n%s", "user disabled", got, inspectedDisabled.stdout)
+	}
+
+	// When both builderAccess and userAccess carry allowPasswordlessSudo, inspect displays both scopes.
+	mixedBuilderOffUserOn := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": false}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": true}
+		}
+	}
+	inspectedBuilderOffUserOn := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: mixedBuilderOffUserOn}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedBuilderOffUserOn)
+	if got := sudoField(inspectedBuilderOffUserOn.stdout); got != "builder disabled, user enabled" {
+		t.Fatalf("expected mixed sudo field %q, got %q", "builder disabled, user enabled", got)
+	}
+
+	mixedBuilderOnUserOff := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": true}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": false}
+		}
+	}
+	inspectedBuilderOnUserOff := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: mixedBuilderOnUserOff}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedBuilderOnUserOff)
+	if got := sudoField(inspectedBuilderOnUserOff.stdout); got != "builder enabled, user disabled" {
+		t.Fatalf("expected mixed sudo field %q, got %q", "builder enabled, user disabled", got)
+	}
+
+	// A conflicting top-level or summary gateway flag never hides scoped permissions.
+	conflictingTopLevel := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["allowPasswordlessSudo"] = false
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": true}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": false}
+		}
+	}
+	inspectedConflictingTopLevel := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: conflictingTopLevel}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedConflictingTopLevel)
+	if got := sudoField(inspectedConflictingTopLevel.stdout); got != "builder enabled, user disabled, gateway disabled" {
+		t.Fatalf("expected conflicting top-level sudo field %q, got %q", "builder enabled, user disabled, gateway disabled", got)
+	}
+
+	allThreeEnabled := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["allowPasswordlessSudo"] = true
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": true}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": true}
+		}
+	}
+	inspectedAllThreeEnabled := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: allThreeEnabled}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedAllThreeEnabled)
+	if got := sudoField(inspectedAllThreeEnabled.stdout); got != "builder enabled, user enabled, gateway enabled" {
+		t.Fatalf("expected all-three-enabled sudo field %q, got %q", "builder enabled, user enabled, gateway enabled", got)
+	}
+
+	summaryFalseSudo := func(id string, summary map[string]any) {
+		goSummary(id, summary)
+		if id == "iso-grace" {
+			summary["allowPasswordlessSudo"] = false
+		}
+	}
+	noControlSudo := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			delete(details["control"].(map[string]any), "builderAccess")
+		}
+	}
+	inspectedSummaryFalse := fleetWith(t, fixture, runOptions{alterSummary: summaryFalseSudo, alterDetails: noControlSudo}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedSummaryFalse)
+	if got := sudoField(inspectedSummaryFalse.stdout); got != "disabled" {
+		t.Fatalf("expected summary-only sudo field %q, got %q", "disabled", got)
+	}
+
+	// Non-boolean allowPasswordlessSudo on summary decodes leniently without blocking directory reads or mutations.
+	oddSudoSummary := func(id string, summary map[string]any) {
+		goSummary(id, summary)
+		summary["allowPasswordlessSudo"] = "unexpected-value"
+	}
+	listedOddSudo := fleetWith(t, fixture, runOptions{alterSummary: oddSudoSummary, alterDetails: noControlSudo}, "gateway", "ls")
+	expectRead(t, listedOddSudo)
+	sleepMutationWithOddSudo := fleetWith(t, fixture, runOptions{alterSummary: oddSudoSummary, alterDetails: noControlSudo}, "gateway", "sleep", "iso-grace", "--apply")
+	if sleepMutationWithOddSudo.exit != 0 {
+		t.Fatalf("expected sleep mutation to succeed despite odd allowPasswordlessSudo:\nstdout:\n%s\nstderr:\n%s", sleepMutationWithOddSudo.stdout, sleepMutationWithOddSudo.stderr)
+	}
+	inspectedOddSudo := fleetWith(t, fixture, runOptions{alterSummary: oddSudoSummary, alterDetails: noControlSudo}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedOddSudo)
+	expectContains(t, lineWith(t, inspectedOddSudo.stdout, "passwordless sudo"), `"unexpected-value"`)
+
+	// Valid runtime.vm beside an odd runtime.kubernetes value preserves the VM state.
+	oddRuntimeKube := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["runtime"].(map[string]any)["kubernetes"] = "odd-kube-string"
+		}
+	}
+	listedOddKube := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: oddRuntimeKube}, "gateway", "ls")
+	expectRead(t, listedOddKube)
+	expectContains(t, lineWith(t, listedOddKube.stdout, "iso-grace"), "suspended(idle)")
+	inspectedOddKube := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: oddRuntimeKube}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedOddKube)
+	expectContains(t, lineWith(t, inspectedOddKube.stdout, "vm  "), "suspended(idle)")
+
+	// Non-null undecodable runtime.vm returns a read decode error instead of silently reporting no VM.
+	undecodableRuntimeVM := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["runtime"].(map[string]any)["vm"] = map[string]any{"status": 123}
+		}
+	}
+	failedInspectVM := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: undecodableRuntimeVM}, "gateway", "inspect", "iso-grace")
+	if failedInspectVM.exit == 0 {
+		t.Fatalf("expected undecodable runtime.vm to fail inspect, got:\n%s", failedInspectVM.stdout)
+	}
+	expectContains(t, failedInspectVM.stderr, "decode the details of iso-grace")
+
+	// Legacy string control.runtime alongside top-level control.vm decodes cleanly.
+	stringRuntime := func(id string, details map[string]any) {
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["runtime"] = "gce-vm"
+			details["control"].(map[string]any)["sizingTier"] = "large"
+		}
+	}
+	inspectedStringRuntime := fleetWith(t, fixture, runOptions{alterDetails: stringRuntime}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedStringRuntime)
+	expectContains(t, lineWith(t, inspectedStringRuntime.stdout, "vm  "), "suspended(idle)")
+	if fields := strings.Fields(lineWith(t, inspectedStringRuntime.stdout, "sizing")); len(fields) != 2 || fields[1] != "large" {
+		t.Fatalf("expected control sizingTier large, got %v\n%s", fields, inspectedStringRuntime.stdout)
+	}
+}

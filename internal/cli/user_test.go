@@ -599,3 +599,76 @@ func TestUserRelease(t *testing.T) {
 	}
 	expectContains(t, refused.stderr, "409 precondition-failed, reason assignment-changed")
 }
+
+func TestUserInspectReadsVMFromGoControlRuntimeAndPlacementUsernameFallback(t *testing.T) {
+	goDetails := func(id string, details map[string]any) {
+		if id != "iso-grace" {
+			return
+		}
+		vm := details["control"].(map[string]any)["vm"]
+		delete(details["control"].(map[string]any), "vm")
+		details["control"].(map[string]any)["runtime"] = map[string]any{
+			"gatewayId":  "iso-grace",
+			"runtime":    "gce-vm",
+			"kubernetes": map[string]any{"namespace": "octogee-test-gateways"},
+			"vm":         vm,
+		}
+	}
+	nullNameUser := func(name string, user map[string]any) {
+		if name == "grace" {
+			user["name"] = nil
+			user["username"] = "grace"
+		}
+	}
+
+	run := fleetWith(t, fixture, runOptions{alterDetails: goDetails, alterUser: nullNameUser}, "user", "inspect", "grace")
+	expectRead(t, run)
+	expectContains(t, lineWith(t, run.stdout, "isolated gateway"), "suspended(idle)")
+
+	asJSON := fleetWith(t, fixture, runOptions{alterDetails: goDetails, alterUser: nullNameUser}, "user", "inspect", "grace", "--format=json")
+	expectRead(t, asJSON)
+	doc := decodeJSON(t, asJSON)
+	gateways := doc["isolatedGateways"].([]any)
+	vm, ok := gateways[0].(map[string]any)["vm"].(map[string]any)
+	if !ok || vm["status"] != "SUSPENDED" {
+		t.Fatalf("expected nested runtime.vm in json output, got %+v", doc)
+	}
+
+	// Explicit JSON null on top-level control.vm falls back to control.runtime.vm in both text and JSON output.
+	explicitNullVM := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["vm"] = nil
+		}
+	}
+	runNullVM := fleetWith(t, fixture, runOptions{alterDetails: explicitNullVM, alterUser: nullNameUser}, "user", "inspect", "grace")
+	expectRead(t, runNullVM)
+	expectContains(t, lineWith(t, runNullVM.stdout, "isolated gateway"), "suspended(idle)")
+
+	asJSONNullVM := fleetWith(t, fixture, runOptions{alterDetails: explicitNullVM, alterUser: nullNameUser}, "user", "inspect", "grace", "--format=json")
+	expectRead(t, asJSONNullVM)
+	docNullVM := decodeJSON(t, asJSONNullVM)
+	gatewaysNullVM := docNullVM["isolatedGateways"].([]any)
+	vmNull, okNull := gatewaysNullVM[0].(map[string]any)["vm"].(map[string]any)
+	if !okNull || vmNull["status"] != "SUSPENDED" {
+		t.Fatalf("expected nested runtime.vm in json output when control.vm is null, got %+v", docNullVM)
+	}
+
+	// Mixed-version ambiguity: one user's name ("ada") equals another user's fallback username ("ada").
+	ambiguousFallback := func(name string, user map[string]any) {
+		if name == "grace" {
+			user["name"] = nil
+			user["username"] = "ada"
+		}
+	}
+	ambiguousDelete := fleetWith(t, fixture, runOptions{alterUser: ambiguousFallback}, "user", "delete", "ada", "--apply")
+	expectRefused(t, ambiguousDelete)
+	expectContains(t, ambiguousDelete.stderr, `more than one user is named "ada"; use the user id`)
+
+	byExplicitID := fleetWith(t, fixture, runOptions{alterUser: ambiguousFallback}, "user", "delete", "u-grace", "--apply")
+	expectApplied(t, byExplicitID, adminRequest{
+		Method: http.MethodPost,
+		Path:   "/api/admin/users/u-grace/delete",
+		Body:   map[string]any{"eraseNow": false},
+	})
+}

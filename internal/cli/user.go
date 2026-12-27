@@ -128,7 +128,7 @@ func userList(i *invocation) error {
 	var rows [][]string
 	var drift []string
 	for _, user := range listed {
-		rows = append(rows, []string{i.style.bold(user.Name), i.style.dim(user.ID), dash(user.AssignedGatewayID), dash(user.MountedGatewayID), i.style.state(user.ProvisioningStatus)})
+		rows = append(rows, []string{i.style.bold(user.displayName()), i.style.dim(user.ID), dash(user.AssignedGatewayID), dash(user.MountedGatewayID), i.style.state(user.ProvisioningStatus)})
 		if line := user.drift(); line != "" {
 			drift = append(drift, line)
 		}
@@ -175,7 +175,7 @@ func userInspect(i *invocation) error {
 		}
 		return reads.failed()
 	}
-	i.line(i.style.bold(user.Name) + "  " + i.style.dim(user.ID))
+	i.line(i.style.bold(user.displayName()) + "  " + i.style.dim(user.ID))
 	target := ""
 	if string(user.TargetGatewayID) != user.AssignedGatewayID {
 		target = dash(string(user.TargetGatewayID))
@@ -240,7 +240,7 @@ func userIssuePasswords(i *invocation) error {
 		return err
 	}
 	if user.ProvisioningStatus != provisioningComplete {
-		return fmt.Errorf("%s has not finished provisioning (status %s)", user.Name, dash(user.ProvisioningStatus))
+		return fmt.Errorf("%s has not finished provisioning (status %s)", user.displayName(), dash(user.ProvisioningStatus))
 	}
 	request, data, applied, err := i.send(change{request: post(admin.Path("users", user.ID, "one-time-passwords"), nil)})
 	if err != nil || !applied {
@@ -285,17 +285,17 @@ func userAssign(i *invocation) error {
 		return err
 	}
 	if user.AssignedGatewayID == target.GatewayID {
-		return i.unchanged(fmt.Sprintf("%s is already on %s", user.Name, target.GatewayID))
+		return i.unchanged(fmt.Sprintf("%s is already on %s", user.displayName(), target.GatewayID))
 	}
 	if user.AssignedGatewayID != "" {
-		return fmt.Errorf("%s is already on %s; use `octogee-fleet user migrate` to move them", user.Name, user.AssignedGatewayID)
+		return fmt.Errorf("%s is already on %s; use `octogee-fleet user migrate` to move them", user.displayName(), user.AssignedGatewayID)
 	}
 	if target.GatewayClass == classIsolated && target.OwnerID != user.ID {
 		return fmt.Errorf("gateway %q is isolated for another user", target.GatewayID)
 	}
 	return i.apply(change{
 		request: post(admin.Path("users", user.ID, "assign"), map[string]any{"gatewayId": target.GatewayID}),
-		done:    user.Name + " assigned to " + target.GatewayID,
+		done:    user.displayName() + " assigned to " + target.GatewayID,
 	})
 }
 
@@ -318,10 +318,10 @@ func userMigrate(i *invocation) error {
 		return err
 	}
 	if user.AssignedGatewayID == "" {
-		return fmt.Errorf("%s has no gateway to move from; use `octogee-fleet user assign` to place them", user.Name)
+		return fmt.Errorf("%s has no gateway to move from; use `octogee-fleet user assign` to place them", user.displayName())
 	}
 	if user.AssignedGatewayID == target.GatewayID {
-		return i.unchanged(fmt.Sprintf("%s is already on %s", user.Name, target.GatewayID))
+		return i.unchanged(fmt.Sprintf("%s is already on %s", user.displayName(), target.GatewayID))
 	}
 	body := map[string]any{"to": target.GatewayID}
 	if transfer != "" {
@@ -329,7 +329,7 @@ func userMigrate(i *invocation) error {
 	}
 	return i.apply(change{
 		request: post(admin.Path("users", user.ID, "migrate"), body),
-		done:    fmt.Sprintf("migration of %s from %s to %s queued", user.Name, user.AssignedGatewayID, target.GatewayID),
+		done:    fmt.Sprintf("migration of %s from %s to %s queued", user.displayName(), user.AssignedGatewayID, target.GatewayID),
 	})
 }
 
@@ -351,11 +351,11 @@ func userMigrateToIsolated(i *invocation) error {
 		return err
 	}
 	if user.AssignedGatewayID == "" {
-		return fmt.Errorf("%s has no gateway to move from; use `octogee-fleet user assign` to place them", user.Name)
+		return fmt.Errorf("%s has no gateway to move from; use `octogee-fleet user assign` to place them", user.displayName())
 	}
 	return i.apply(change{
 		request: post(admin.Path("users", user.ID, "isolated-gateway"), body),
-		done:    fmt.Sprintf("isolated gateway (%s) requested for %s, and their migration queued", profile, user.Name),
+		done:    fmt.Sprintf("isolated gateway (%s) requested for %s, and their migration queued", profile, user.displayName()),
 	})
 }
 
@@ -385,7 +385,7 @@ func userRestoreServing(i *invocation) error {
 	if err != nil {
 		return err
 	}
-	restored := change{request: post(admin.Path("users", user.ID, "restore-serving"), nil), done: user.Name + " returned to serving"}
+	restored := change{request: post(admin.Path("users", user.ID, "restore-serving"), nil), done: user.displayName() + " returned to serving"}
 	restored.request.Timeout = restoreServingTimeout
 	if user.AssignedGatewayID != "" {
 		restored.done += " on " + user.AssignedGatewayID
@@ -404,12 +404,12 @@ func userRestoreServing(i *invocation) error {
 		answer = nil
 	}
 	move := "move them to a gateway you choose: " + i.command("user migrate "+i.args[0]+" --to=<gateway>")
-	if warning := scheduledWorkWarning(user.Name, answer["schedulesRestored"]); warning != "" {
+	if warning := scheduledWorkWarning(user.displayName(), answer["schedulesRestored"]); warning != "" {
 		restored.warnings = append(restored.warnings, warning)
 	}
 	if answer["sourceDraining"] == true {
 		gateway, _ := answer["gatewayId"].(string)
-		restored.warnings = append(restored.warnings, cmp.Or(gateway, "the source gateway")+" is draining, and nothing will move "+user.Name+" off it automatically")
+		restored.warnings = append(restored.warnings, cmp.Or(gateway, "the source gateway")+" is draining, and nothing will move "+user.displayName()+" off it automatically")
 		restored.next = []string{move, i.journalCommand(operationIDs(data))}
 	}
 	if i.json {
@@ -457,7 +457,7 @@ func (i *invocation) sourceNotResumed(user placedUser, err error) error {
 	if i.has("idempotency-key") {
 		hints = append(hints, "leave out --idempotency-key or pass a new key: the Admin API answers a repeat of a used key with a 409 and does not ask the gateway again")
 	}
-	return advise(fmt.Errorf("the source gateway could not resume %s (%s): %s", user.Name, failed.Label(), failed.Message), hints...)
+	return advise(fmt.Errorf("the source gateway could not resume %s (%s): %s", user.displayName(), failed.Label(), failed.Message), hints...)
 }
 
 func userUnassign(i *invocation) error {
@@ -465,7 +465,7 @@ func userUnassign(i *invocation) error {
 	if err != nil {
 		return err
 	}
-	done := user.Name + " unassigned"
+	done := user.displayName() + " unassigned"
 	if user.AssignedGatewayID != "" {
 		done += " from " + user.AssignedGatewayID
 	}
@@ -482,7 +482,7 @@ func userRelease(i *invocation) error {
 		return err
 	}
 	body := map[string]any{"managedBy": "cowboy"}
-	done := user.Name + " released to automatic fleet placement"
+	done := user.displayName() + " released to automatic fleet placement"
 	if expected != "" {
 		gateway, err := i.gateway(expected)
 		if err != nil {
@@ -507,7 +507,7 @@ func userArchiveHome(i *invocation) error {
 	}
 	return i.apply(change{
 		request: post(admin.Path("users", user.ID, "vm", "archive"), map[string]any{}),
-		done:    "home archive queued for " + user.Name,
+		done:    "home archive queued for " + user.displayName(),
 	})
 }
 
@@ -516,7 +516,7 @@ func userReplaceVM(i *invocation) error {
 	if err != nil {
 		return err
 	}
-	return i.replaceVM(admin.Path("users", user.ID, "vm", "replace"), "VM replacement for "+user.Name+"'s isolated gateway queued")
+	return i.replaceVM(admin.Path("users", user.ID, "vm", "replace"), "VM replacement for "+user.displayName()+"'s isolated gateway queued")
 }
 
 func userDelete(i *invocation) error {
@@ -524,9 +524,9 @@ func userDelete(i *invocation) error {
 	if err != nil {
 		return err
 	}
-	done := user.Name + " scheduled for deletion"
+	done := user.displayName() + " scheduled for deletion"
 	if i.has("erase-now") {
-		done = user.Name + " scheduled for erasure now"
+		done = user.displayName() + " scheduled for erasure now"
 	}
 	return i.apply(change{request: post(admin.Path("users", user.ID, "delete"), map[string]any{"eraseNow": i.has("erase-now")}), done: done})
 }
@@ -555,7 +555,7 @@ func userBroker(i *invocation) error {
 	for _, window := range response.Windows {
 		rows = append(rows, []string{i.stampShort(window.Start), strconv.FormatInt(window.Requests, 10), strconv.FormatInt(window.Tokens, 10), fmt.Sprintf("$%.2f", window.Cost)})
 	}
-	i.line(i.style.bold(user.Name) + "  " + i.style.dim("model broker usage by window"))
+	i.line(i.style.bold(user.displayName()) + "  " + i.style.dim("model broker usage by window"))
 	i.table([]string{"window", "requests", "tokens", "cost"}, rows, "no usage in the recent windows")
 	i.line(i.style.dim("--format=json adds daily usage by model, the token breakdown and recent calls"))
 	return nil
