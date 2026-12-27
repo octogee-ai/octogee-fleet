@@ -633,4 +633,22 @@ func TestUserInspectReadsVMFromGoControlRuntimeAndPlacementUsernameFallback(t *t
 	if !ok || vm["status"] != "SUSPENDED" {
 		t.Fatalf("expected nested runtime.vm in json output, got %+v", doc)
 	}
+
+	// Mixed-version ambiguity: one user's name ("ada") equals another user's fallback username ("ada").
+	ambiguousFallback := func(name string, user map[string]any) {
+		if name == "grace" {
+			user["name"] = nil
+			user["username"] = "ada"
+		}
+	}
+	ambiguousDelete := fleetWith(t, fixture, runOptions{alterUser: ambiguousFallback}, "user", "delete", "ada", "--apply")
+	expectRefused(t, ambiguousDelete)
+	expectContains(t, ambiguousDelete.stderr, `more than one user is named "ada"; use the user id`)
+
+	byExplicitID := fleetWith(t, fixture, runOptions{alterUser: ambiguousFallback}, "user", "delete", "u-grace", "--apply")
+	expectApplied(t, byExplicitID, adminRequest{
+		Method: http.MethodPost,
+		Path:   "/api/admin/users/u-grace/delete",
+		Body:   map[string]any{"eraseNow": false},
+	})
 }

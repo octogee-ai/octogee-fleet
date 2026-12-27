@@ -994,6 +994,33 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	expectRead(t, inspectedOddSudo)
 	expectContains(t, lineWith(t, inspectedOddSudo.stdout, "passwordless sudo"), `"unexpected-value"`)
 
+	// Valid runtime.vm beside an odd runtime.kubernetes value preserves the VM state.
+	oddRuntimeKube := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["runtime"].(map[string]any)["kubernetes"] = "odd-kube-string"
+		}
+	}
+	listedOddKube := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: oddRuntimeKube}, "gateway", "ls")
+	expectRead(t, listedOddKube)
+	expectContains(t, lineWith(t, listedOddKube.stdout, "iso-grace"), "suspended(idle)")
+	inspectedOddKube := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: oddRuntimeKube}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedOddKube)
+	expectContains(t, lineWith(t, inspectedOddKube.stdout, "vm  "), "suspended(idle)")
+
+	// Non-null undecodable runtime.vm returns a read decode error instead of silently reporting no VM.
+	undecodableRuntimeVM := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["runtime"].(map[string]any)["vm"] = map[string]any{"status": 123}
+		}
+	}
+	failedInspectVM := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: undecodableRuntimeVM}, "gateway", "inspect", "iso-grace")
+	if failedInspectVM.exit == 0 {
+		t.Fatalf("expected undecodable runtime.vm to fail inspect, got:\n%s", failedInspectVM.stdout)
+	}
+	expectContains(t, failedInspectVM.stderr, "decode the details of iso-grace")
+
 	// Legacy string control.runtime alongside top-level control.vm decodes cleanly.
 	stringRuntime := func(id string, details map[string]any) {
 		if id == "iso-grace" {

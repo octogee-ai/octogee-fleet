@@ -204,9 +204,9 @@ func (v *vmState) tone() tone {
 
 type controlRuntime struct {
 	Namespace  looseText `json:"namespace"`
-	Kubernetes *struct {
+	Kubernetes lenient[*struct {
 		Namespace looseText `json:"namespace"`
-	} `json:"kubernetes"`
+	}] `json:"kubernetes"`
 	VM *vmState `json:"vm"`
 }
 
@@ -258,8 +258,8 @@ func (d gatewayDetails) namespace(gateway gatewaySummary) string {
 		if ns := string(d.Control.Runtime.value.Namespace); ns != "" {
 			return ns
 		}
-		if d.Control.Runtime.value.Kubernetes != nil && d.Control.Runtime.value.Kubernetes.Namespace != "" {
-			return string(d.Control.Runtime.value.Kubernetes.Namespace)
+		if d.Control.Runtime.value.Kubernetes.ok && d.Control.Runtime.value.Kubernetes.value != nil && d.Control.Runtime.value.Kubernetes.value.Namespace != "" {
+			return string(d.Control.Runtime.value.Kubernetes.value.Namespace)
 		}
 	}
 	if ns := string(gateway.Namespace); ns != "" {
@@ -335,6 +335,15 @@ func (i *invocation) details(id string) (gatewayDetails, error) {
 	vmRaw := control.Control.VM
 	if isNullOrEmptyJSON(vmRaw) && control.Control.Runtime.ok {
 		vmRaw = control.Control.Runtime.value.VM
+		if !isNullOrEmptyJSON(vmRaw) {
+			var runtimeVM vmState
+			if err := json.Unmarshal(vmRaw, &runtimeVM); err != nil {
+				return details, fmt.Errorf("decode the details of %s: %w", id, err)
+			}
+			if details.vm() == nil {
+				details.Control.VM = &runtimeVM
+			}
+		}
 	}
 	details.record, details.vmRecord = raw, vmRaw
 	return details, nil
