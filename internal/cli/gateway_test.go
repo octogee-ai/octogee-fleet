@@ -883,3 +883,70 @@ func TestGatewayWakeAndSleepLifecycle(t *testing.T) {
 	}
 	expectContains(t, applyRefused.stderr, "409 busy): 1 active terminal session")
 }
+
+func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
+	goSummary := func(id string, summary map[string]any) {
+		summary["sizing"] = map[string]any{"tier": "s"}
+		if id == "iso-grace" {
+			summary["kubernetes"] = map[string]any{"namespace": "octogee-gateways", "status": "ready"}
+		}
+	}
+	goDetails := func(id string, details map[string]any) {
+		if id != "iso-grace" {
+			return
+		}
+		// Match fleet-controller/go/internal/adminapi/routes_gateways.go:
+		// mountedUsers uses slug without username, control nests FleetRegistryRecord under runtime.
+		details["mountedUsers"] = []map[string]any{
+			{"uid": "u-grace", "slug": "grace", "gatewayId": "iso-grace"},
+		}
+		vm := details["control"].(map[string]any)["vm"]
+		delete(details["control"].(map[string]any), "vm")
+		details["control"].(map[string]any)["runtime"] = map[string]any{
+			"gatewayId":  "iso-grace",
+			"runtime":    "gce-vm",
+			"kubernetes": map[string]any{"namespace": "octogee-gateways", "status": "ready"},
+			"vm":         vm,
+		}
+		details["control"].(map[string]any)["builderAccess"] = map[string]any{
+			"controlUiEnabled":      true,
+			"allowPasswordlessSudo": true,
+		}
+	}
+
+	listed := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: goDetails}, "gateway", "ls")
+	expectRead(t, listed)
+	expectContains(t, lineWith(t, listed.stdout, "iso-grace"), "suspended(idle)")
+
+	inspected := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: goDetails}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspected)
+	expectContains(t, lineWith(t, inspected.stdout, "namespace"), "octogee-gateways")
+	expectContains(t, lineWith(t, inspected.stdout, "sizing"), "s")
+	expectContains(t, lineWith(t, inspected.stdout, "vm  "), "suspended(idle)")
+	expectContains(t, lineWith(t, inspected.stdout, "passwordless sudo"), "enabled")
+	expectContains(t, lineWith(t, inspected.stdout, "u-grace"), "grace")
+
+	// When allowPasswordlessSudo is explicitly false on userAccess, inspect reports disabled.
+	disabledSudo := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			delete(details["control"].(map[string]any), "builderAccess")
+			details["control"].(map[string]any)["userAccess"] = map[string]any{"allowPasswordlessSudo": false}
+		}
+	}
+	inspectedDisabled := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: disabledSudo}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedDisabled)
+	expectContains(t, lineWith(t, inspectedDisabled.stdout, "passwordless sudo"), "disabled")
+
+	// Legacy string control.runtime alongside top-level control.vm decodes cleanly.
+	stringRuntime := func(id string, details map[string]any) {
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["runtime"] = "gce-vm"
+			details["control"].(map[string]any)["sizingTier"] = "s"
+		}
+	}
+	inspectedStringRuntime := fleetWith(t, fixture, runOptions{alterDetails: stringRuntime}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedStringRuntime)
+	expectContains(t, lineWith(t, inspectedStringRuntime.stdout, "vm  "), "suspended(idle)")
+	expectContains(t, lineWith(t, inspectedStringRuntime.stdout, "sizing"), "s")
+}

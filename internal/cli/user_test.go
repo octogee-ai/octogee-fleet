@@ -599,3 +599,38 @@ func TestUserRelease(t *testing.T) {
 	}
 	expectContains(t, refused.stderr, "409 precondition-failed, reason assignment-changed")
 }
+
+func TestUserInspectReadsVMFromGoControlRuntimeAndPlacementUsernameFallback(t *testing.T) {
+	goDetails := func(id string, details map[string]any) {
+		if id != "iso-grace" {
+			return
+		}
+		vm := details["control"].(map[string]any)["vm"]
+		delete(details["control"].(map[string]any), "vm")
+		details["control"].(map[string]any)["runtime"] = map[string]any{
+			"gatewayId":  "iso-grace",
+			"runtime":    "gce-vm",
+			"kubernetes": map[string]any{"namespace": "octogee-test-gateways"},
+			"vm":         vm,
+		}
+	}
+	nullNameUser := func(name string, user map[string]any) {
+		if name == "grace" {
+			user["name"] = nil
+			user["username"] = "grace"
+		}
+	}
+
+	run := fleetWith(t, fixture, runOptions{alterDetails: goDetails, alterUser: nullNameUser}, "user", "inspect", "grace")
+	expectRead(t, run)
+	expectContains(t, lineWith(t, run.stdout, "isolated gateway"), "suspended(idle)")
+
+	asJSON := fleetWith(t, fixture, runOptions{alterDetails: goDetails, alterUser: nullNameUser}, "user", "inspect", "grace", "--format=json")
+	expectRead(t, asJSON)
+	doc := decodeJSON(t, asJSON)
+	gateways := doc["isolatedGateways"].([]any)
+	vm, ok := gateways[0].(map[string]any)["vm"].(map[string]any)
+	if !ok || vm["status"] != "SUSPENDED" {
+		t.Fatalf("expected nested runtime.vm in json output, got %+v", doc)
+	}
+}

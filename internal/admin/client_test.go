@@ -240,3 +240,51 @@ func TestBearerRefreshFailureDoesNotSendExpiredToken(t *testing.T) {
 		t.Fatalf("expected no HTTP request with expired token, saw %d", httpCalls)
 	}
 }
+
+func TestErrorCodeReasonAndDryRunCapabilities(t *testing.T) {
+	client := &Client{
+		Origin: "https://admin.example",
+		Token:  func(context.Context) (string, error) { return "tok", nil },
+		HTTP: doerFunc(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path == "/api/admin/gateways" {
+				h := http.Header{}
+				h.Add(capabilitiesHeader, DryRun)
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     h,
+					Body:       io.NopCloser(strings.NewReader(`{"gateways":[]}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusConflict,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(`{"code":"precondition-failed","reasonCode":"source-not-stranded","error":"not stranded"}`)),
+			}, nil
+		}),
+	}
+
+	if _, err := client.Send(context.Background(), Request{Method: http.MethodGet, Path: Path("gateways")}); err != nil {
+		t.Fatal(err)
+	}
+	if !client.Supports(DryRun) {
+		t.Fatal("expected dry-run capability to be observed")
+	}
+
+	dry := Request{
+		Method:         http.MethodPost,
+		Path:           Path("users", "u-ada", "restore-serving"),
+		IdempotencyKey: "key-1",
+	}.AsDryRun()
+	if dry.IdempotencyKey != "" || dry.Query.Get(dryRunParameter) != "true" {
+		t.Fatalf("unexpected dry-run request: %+v", dry)
+	}
+
+	_, err := client.Send(context.Background(), Request{Method: http.MethodPost, Path: Path("users", "u-ada", "restore-serving")})
+	var httpErr *HTTPError
+	if !errors.As(err, &httpErr) {
+		t.Fatalf("expected *HTTPError, got %T (%v)", err, err)
+	}
+	if httpErr.Status != http.StatusConflict || httpErr.Code != "precondition-failed" || httpErr.Reason != "source-not-stranded" {
+		t.Fatalf("unexpected HTTPError: %+v", httpErr)
+	}
+}

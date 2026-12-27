@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -215,20 +216,27 @@ func gatewayInspect(i *invocation) error {
 	}
 	vm := ""
 	if gateway.isolated() {
-		vm = i.style.toned(details.Control.VM.tone(), details.Control.VM.state(!i.style.glyphs))
-		if machine := details.Control.VM; machine != nil {
+		machine := details.vm()
+		vm = i.style.toned(machine.tone(), machine.state(!i.style.glyphs))
+		if machine != nil {
 			vm += " " + i.style.dim(strings.TrimSpace(machine.InstanceName+" "+machine.Zone+" "+strings.ToLower(machine.ProvisioningModel)))
 		}
+	}
+	sizing := details.Control.SizingTier
+	if sizing == "" && gateway.Sizing.ok && gateway.Sizing.value != nil {
+		sizing = string(gateway.Sizing.value.Tier)
 	}
 	lastError := i.style.red(gateway.lastError())
 	i.fields([]field{
 		{"desired", i.style.dot(gateway.DesiredStatus)},
 		{"status", i.style.state(gateway.displayStatus())},
+		{"namespace", details.namespace(gateway)},
 		{"image", image},
 		{"release", fmt.Sprintf("desired %s, live %s", release(details.Control.DesiredRelease), release(details.Control.LiveRelease))},
-		{"sizing", details.Control.SizingTier},
+		{"sizing", sizing},
 		{"owner", gateway.OwnerID},
 		{"vm", vm},
+		{"passwordless sudo", details.passwordlessSudo(gateway)},
 		{"heartbeat", i.stamp(gateway.LastHeartbeatAt)},
 		{"pods", i.pods(gateway)},
 		{"last error", lastError},
@@ -237,7 +245,7 @@ func gatewayInspect(i *invocation) error {
 	i.heading("Mounted users")
 	users := make([][]string, 0, len(details.MountedUsers))
 	for _, user := range details.MountedUsers {
-		users = append(users, []string{i.style.bold(dash(user.Username)), i.style.dim(user.UID), dash(user.Email), i.ago(user.LastActive)})
+		users = append(users, []string{i.style.bold(dash(cmp.Or(user.Username, user.Slug))), i.style.dim(user.UID), dash(user.Email), i.ago(user.LastActive)})
 	}
 	i.table([]string{"user", "id", "email", "active"}, users, "no mounted users")
 	i.heading("Recent operations")

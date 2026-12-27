@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -35,6 +37,7 @@ type gatewaySummary struct {
 
 	// Display fields decode leniently, so an odd value never blocks a mutation.
 	Status          looseText                  `json:"status"`
+	Namespace       looseText                  `json:"namespace"`
 	ImageTag        looseText                  `json:"imageTag"`
 	OpenclawVersion looseText                  `json:"openclawVersion"`
 	MountedUsers    lenient[[]json.RawMessage] `json:"mountedUsers"`
@@ -45,7 +48,14 @@ type gatewaySummary struct {
 	PodDiagnostics lenient[struct {
 		Pods []podDiagnostic `json:"pods"`
 	}] `json:"podDiagnostics"`
-	DisposableRuntime lenient[*struct {
+	Kubernetes lenient[*struct {
+		Namespace looseText `json:"namespace"`
+	}] `json:"kubernetes"`
+	Sizing lenient[*struct {
+		Tier looseText `json:"tier"`
+	}] `json:"sizing"`
+	AllowPasswordlessSudo *bool `json:"allowPasswordlessSudo"`
+	DisposableRuntime     lenient[*struct {
 		OwnerUID   string `json:"ownerUid"`
 		Generation int    `json:"generation"`
 		LeaseID    string `json:"leaseId"`
@@ -192,24 +202,98 @@ func (v *vmState) tone() tone {
 	return toneOf(v.Status)
 }
 
+type controlRuntime struct {
+	Namespace  looseText `json:"namespace"`
+	Kubernetes *struct {
+		Namespace looseText `json:"namespace"`
+	} `json:"kubernetes"`
+	VM *vmState `json:"vm"`
+}
+
+type accessSpec struct {
+	AllowPasswordlessSudo *bool `json:"allowPasswordlessSudo"`
+}
+
 type gatewayDetails struct {
 	MountedUsers []struct {
 		UID        string  `json:"uid"`
+		Slug       string  `json:"slug"`
 		Username   string  `json:"username"`
 		Email      string  `json:"email"`
 		LastActive instant `json:"lastActive"`
 	} `json:"mountedUsers"`
 	RecentOperations []operationView `json:"recentOperations"`
 	Control          struct {
-		DesiredRelease *int                   `json:"desiredRelease"`
-		LiveRelease    *int                   `json:"liveRelease"`
-		SizingTier     string                 `json:"sizingTier"`
-		VM             *vmState               `json:"vm"`
-		Sleep          lenient[*sleepSummary] `json:"sleep"`
+		DesiredRelease        *int                     `json:"desiredRelease"`
+		LiveRelease           *int                     `json:"liveRelease"`
+		SizingTier            string                   `json:"sizingTier"`
+		Namespace             looseText                `json:"namespace"`
+		VM                    *vmState                 `json:"vm"`
+		Runtime               lenient[*controlRuntime] `json:"runtime"`
+		AllowPasswordlessSudo *bool                    `json:"allowPasswordlessSudo"`
+		UserAccess            lenient[*accessSpec]     `json:"userAccess"`
+		BuilderAccess         lenient[*accessSpec]     `json:"builderAccess"`
+		Sleep                 lenient[*sleepSummary]   `json:"sleep"`
 	} `json:"control"`
 
 	record   json.RawMessage
 	vmRecord json.RawMessage
+}
+
+func (d gatewayDetails) vm() *vmState {
+	if d.Control.VM != nil {
+		return d.Control.VM
+	}
+	if d.Control.Runtime.ok && d.Control.Runtime.value != nil {
+		return d.Control.Runtime.value.VM
+	}
+	return nil
+}
+
+func (d gatewayDetails) namespace(gateway gatewaySummary) string {
+	if ns := string(d.Control.Namespace); ns != "" {
+		return ns
+	}
+	if d.Control.Runtime.ok && d.Control.Runtime.value != nil {
+		if ns := string(d.Control.Runtime.value.Namespace); ns != "" {
+			return ns
+		}
+		if d.Control.Runtime.value.Kubernetes != nil && d.Control.Runtime.value.Kubernetes.Namespace != "" {
+			return string(d.Control.Runtime.value.Kubernetes.Namespace)
+		}
+	}
+	if ns := string(gateway.Namespace); ns != "" {
+		return ns
+	}
+	if gateway.Kubernetes.ok && gateway.Kubernetes.value != nil {
+		return string(gateway.Kubernetes.value.Namespace)
+	}
+	return ""
+}
+
+func (d gatewayDetails) passwordlessSudo(gateway gatewaySummary) string {
+	var flag *bool
+	switch {
+	case d.Control.AllowPasswordlessSudo != nil:
+		flag = d.Control.AllowPasswordlessSudo
+	case d.Control.BuilderAccess.ok && d.Control.BuilderAccess.value != nil && d.Control.BuilderAccess.value.AllowPasswordlessSudo != nil:
+		flag = d.Control.BuilderAccess.value.AllowPasswordlessSudo
+	case d.Control.UserAccess.ok && d.Control.UserAccess.value != nil && d.Control.UserAccess.value.AllowPasswordlessSudo != nil:
+		flag = d.Control.UserAccess.value.AllowPasswordlessSudo
+	case gateway.AllowPasswordlessSudo != nil:
+		flag = gateway.AllowPasswordlessSudo
+	default:
+		return ""
+	}
+	if *flag {
+		return "enabled"
+	}
+	return "disabled"
+}
+
+func isNullOrEmptyJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
 
 func (i *invocation) details(id string) (gatewayDetails, error) {
@@ -220,13 +304,20 @@ func (i *invocation) details(id string) (gatewayDetails, error) {
 	}
 	var control struct {
 		Control struct {
-			VM json.RawMessage `json:"vm"`
+			VM      json.RawMessage `json:"vm"`
+			Runtime lenient[struct {
+				VM json.RawMessage `json:"vm"`
+			}] `json:"runtime"`
 		} `json:"control"`
 	}
 	if err := json.Unmarshal(raw, &control); err != nil {
 		return details, fmt.Errorf("decode the details of %s: %w", id, err)
 	}
-	details.record, details.vmRecord = raw, control.Control.VM
+	vmRaw := control.Control.VM
+	if isNullOrEmptyJSON(vmRaw) && control.Control.Runtime.ok {
+		vmRaw = control.Control.Runtime.value.VM
+	}
+	details.record, details.vmRecord = raw, vmRaw
 	return details, nil
 }
 
@@ -272,7 +363,7 @@ func (r vmReads) cell(style palette, index int) string {
 	if r.failures[index] != nil {
 		return style.dim("unknown")
 	}
-	vm := r.details[index].Control.VM
+	vm := r.details[index].vm()
 	return style.toned(vm.tone(), vm.state(!style.glyphs))
 }
 
@@ -293,6 +384,7 @@ func (r vmReads) failed() error {
 type placedUser struct {
 	ID                 string `json:"id"`
 	Name               string `json:"name"`
+	Username           string `json:"username"`
 	AssignedGatewayID  string `json:"assignedGatewayId"`
 	MountedGatewayID   string `json:"mountedGatewayId"`
 	ProvisioningStatus string `json:"provisioningStatus"`
@@ -308,6 +400,10 @@ type placedUser struct {
 	}] `json:"latestOperation"`
 
 	record json.RawMessage
+}
+
+func (u placedUser) displayName() string {
+	return cmp.Or(u.Name, u.Username)
 }
 
 type placement struct {
@@ -400,7 +496,7 @@ func (p placement) user(reference string) (placedUser, error) {
 	}
 	var matches []placedUser
 	for _, user := range p.Users {
-		if user.Name == reference {
+		if user.displayName() == reference {
 			matches = append(matches, user)
 		}
 	}
@@ -425,24 +521,25 @@ func (i *invocation) namedUser() (placedUser, error) {
 // drift says how the user's placement disagrees with itself, naming the
 // gateways as the Admin API's own placement warnings do.
 func (u placedUser) drift() string {
+	name := u.displayName()
 	placed, mounted, target := dash(u.AssignedGatewayID), dash(u.MountedGatewayID), dash(string(u.TargetGatewayID))
 	switch u.DriftState {
 	case "", driftHealthy, driftInFlight:
 		return ""
 	case driftUnmounted:
-		return fmt.Sprintf("drift: %s is placed on %s but not mounted there", u.Name, placed)
+		return fmt.Sprintf("drift: %s is placed on %s but not mounted there", name, placed)
 	case driftOrphan:
 		if u.AssignedGatewayID == "" {
-			return fmt.Sprintf("drift: %s is mounted on %s but not placed there", u.Name, mounted)
+			return fmt.Sprintf("drift: %s is mounted on %s but not placed there", name, mounted)
 		}
-		return fmt.Sprintf("drift: %s is mounted on %s but placed on %s", u.Name, mounted, placed)
+		return fmt.Sprintf("drift: %s is mounted on %s but placed on %s", name, mounted, placed)
 	case driftPointer:
-		return fmt.Sprintf("drift: %s is placed on %s but the placement target is %s", u.Name, placed, target)
+		return fmt.Sprintf("drift: %s is placed on %s but the placement target is %s", name, placed, target)
 	case driftMissing:
 		if u.TargetGatewayID == "" || string(u.TargetGatewayID) == u.AssignedGatewayID {
-			return fmt.Sprintf("drift: %s is placed on %s, which is retired or unknown", u.Name, placed)
+			return fmt.Sprintf("drift: %s is placed on %s, which is retired or unknown", name, placed)
 		}
-		return fmt.Sprintf("drift: %s is placed on %s with placement target %s; one of them is retired or unknown", u.Name, placed, target)
+		return fmt.Sprintf("drift: %s is placed on %s with placement target %s; one of them is retired or unknown", name, placed, target)
 	}
-	return fmt.Sprintf("drift: %s is %s (placed on %s, placement target %s, mounted on %s)", u.Name, u.DriftState, placed, target, mounted)
+	return fmt.Sprintf("drift: %s is %s (placed on %s, placement target %s, mounted on %s)", name, u.DriftState, placed, target, mounted)
 }

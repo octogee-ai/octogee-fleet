@@ -129,6 +129,7 @@ type runOptions struct {
 	logsTruncated    bool
 	historyLimit     time.Duration
 	alterSummary     func(id string, summary map[string]any)
+	alterDetails     func(id string, details map[string]any)
 	alterUser        func(name string, user map[string]any)
 	detailsFailFor   string
 	interruptDetails bool
@@ -567,7 +568,11 @@ func (s *adminStub) serveDetails(w http.ResponseWriter, r *http.Request, id stri
 	}
 	for _, gateway := range s.fixture.gateways {
 		if gateway.id == id {
-			writeJSON(w, http.StatusOK, s.details(gateway))
+			details := s.details(gateway)
+			if s.options.alterDetails != nil {
+				s.options.alterDetails(id, details)
+			}
+			writeJSON(w, http.StatusOK, details)
 			return
 		}
 	}
