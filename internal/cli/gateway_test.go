@@ -963,6 +963,31 @@ func TestGatewayReadsGoFleetControllerDetailsNamespaceAndSudo(t *testing.T) {
 	expectRead(t, inspectedDisabled)
 	expectContains(t, lineWith(t, inspectedDisabled.stdout, "passwordless sudo"), "disabled")
 
+	// When both builderAccess and userAccess carry allowPasswordlessSudo, inspect displays both scopes.
+	mixedBuilderOffUserOn := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": false}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": true}
+		}
+	}
+	inspectedBuilderOffUserOn := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: mixedBuilderOffUserOn}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedBuilderOffUserOn)
+	expectContains(t, lineWith(t, inspectedBuilderOffUserOn.stdout, "passwordless sudo"), "builder disabled, user enabled")
+
+	mixedBuilderOnUserOff := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			control := details["control"].(map[string]any)
+			control["builderAccess"] = map[string]any{"allowPasswordlessSudo": true}
+			control["userAccess"] = map[string]any{"allowPasswordlessSudo": false}
+		}
+	}
+	inspectedBuilderOnUserOff := fleetWith(t, fixture, runOptions{alterSummary: goSummary, alterDetails: mixedBuilderOnUserOff}, "gateway", "inspect", "iso-grace")
+	expectRead(t, inspectedBuilderOnUserOff)
+	expectContains(t, lineWith(t, inspectedBuilderOnUserOff.stdout, "passwordless sudo"), "builder enabled, user disabled")
+
 	summaryFalseSudo := func(id string, summary map[string]any) {
 		goSummary(id, summary)
 		if id == "iso-grace" {

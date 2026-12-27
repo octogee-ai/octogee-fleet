@@ -298,11 +298,15 @@ func (d gatewayDetails) passwordlessSudo(gateway gatewaySummary) string {
 	if text, ok := sudoDisplay(d.Control.AllowPasswordlessSudo); ok {
 		return text
 	}
-	if text, ok := accessSudoDisplay(d.Control.BuilderAccess); ok {
-		return text
-	}
-	if text, ok := accessSudoDisplay(d.Control.UserAccess); ok {
-		return text
+	bText, bOK := accessSudoDisplay(d.Control.BuilderAccess)
+	uText, uOK := accessSudoDisplay(d.Control.UserAccess)
+	switch {
+	case bOK && uOK:
+		return "builder " + bText + ", user " + uText
+	case bOK:
+		return bText
+	case uOK:
+		return uText
 	}
 	if text, ok := sudoDisplay(gateway.AllowPasswordlessSudo); ok {
 		return text
