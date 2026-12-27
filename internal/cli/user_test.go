@@ -634,6 +634,26 @@ func TestUserInspectReadsVMFromGoControlRuntimeAndPlacementUsernameFallback(t *t
 		t.Fatalf("expected nested runtime.vm in json output, got %+v", doc)
 	}
 
+	// Explicit JSON null on top-level control.vm falls back to control.runtime.vm in both text and JSON output.
+	explicitNullVM := func(id string, details map[string]any) {
+		goDetails(id, details)
+		if id == "iso-grace" {
+			details["control"].(map[string]any)["vm"] = nil
+		}
+	}
+	runNullVM := fleetWith(t, fixture, runOptions{alterDetails: explicitNullVM, alterUser: nullNameUser}, "user", "inspect", "grace")
+	expectRead(t, runNullVM)
+	expectContains(t, lineWith(t, runNullVM.stdout, "isolated gateway"), "suspended(idle)")
+
+	asJSONNullVM := fleetWith(t, fixture, runOptions{alterDetails: explicitNullVM, alterUser: nullNameUser}, "user", "inspect", "grace", "--format=json")
+	expectRead(t, asJSONNullVM)
+	docNullVM := decodeJSON(t, asJSONNullVM)
+	gatewaysNullVM := docNullVM["isolatedGateways"].([]any)
+	vmNull, okNull := gatewaysNullVM[0].(map[string]any)["vm"].(map[string]any)
+	if !okNull || vmNull["status"] != "SUSPENDED" {
+		t.Fatalf("expected nested runtime.vm in json output when control.vm is null, got %+v", docNullVM)
+	}
+
 	// Mixed-version ambiguity: one user's name ("ada") equals another user's fallback username ("ada").
 	ambiguousFallback := func(name string, user map[string]any) {
 		if name == "grace" {
