@@ -21,7 +21,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - name: Verify release tag is on origin/main
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse --verify "refs/tags/${GITHUB_REF_NAME}^{commit}")"
+          if [ "$sha" != "$GITHUB_SHA" ]; then
+            echo "::error::${GITHUB_REF_NAME} moved after the push"
+            exit 1
+          fi
+          git merge-base --is-ancestor "$sha" origin/main \
+            || { echo "::error::${GITHUB_REF_NAME} is at ${sha}, which is not on origin/main"; exit 1; }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
         with:
           go-version-file: go.mod
