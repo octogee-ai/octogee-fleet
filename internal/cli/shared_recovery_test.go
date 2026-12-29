@@ -126,11 +126,15 @@ func TestSharedRetargetRefusesAnAnswerForAnotherMove(t *testing.T) {
 			expectRefused(t, fleetWith(t, fixture, runOptions{recoveryPlan: map[string]any{"mutation": mutation}}, args...))
 		})
 	}
-	wrong := runOptions{alterApplied: func(answer map[string]any) { answer["operationId"], answer["toGatewayId"] = "op-parked", "shared-c" }}
 	expectRefused(t, fleet(t, "ops", "retarget-shared-rebuild", "op-1", "--to=shared-b", "--reason=not parked"))
-	applied := fleetWith(t, fixture, wrong, append(args, "--apply")...)
-	if applied.exit == 0 || strings.Contains(applied.stdout, "accepted") {
-		t.Fatalf("accepted an answer for another target: %s", applied.stdout)
+	for name, answered := range map[string][2]string{"another operation": {"op-1", "shared-b"}, "another target": {"op-parked", "shared-c"}} {
+		t.Run("applied answer for "+name, func(t *testing.T) {
+			wrong := runOptions{alterApplied: func(answer map[string]any) { answer["operationId"], answer["toGatewayId"] = answered[0], answered[1] }}
+			applied := fleetWith(t, fixture, wrong, append(args, "--apply")...)
+			if applied.exit == 0 || strings.Contains(applied.stdout, "accepted") {
+				t.Fatalf("accepted an answer for %s: %s", name, applied.stdout)
+			}
+		})
 	}
 }
 
