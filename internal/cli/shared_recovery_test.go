@@ -18,10 +18,11 @@ func TestSharedRecoveryCommands(t *testing.T) {
 		args              []string
 		path              string
 		body, plan, reply map[string]any
-		want              string
+		want, next        string
 	}{
-		{"source", []string{"gw", "recover-source", "shared-a", "--sha=" + sha, "--paired-source-sha=" + pair, "--supersede-recovery=previous"}, "gateways/shared-a/recover-source", map[string]any{"sourceSha": sha, "pairedSourceSha": pair, "supersedeRecoveryId": "previous"}, map[string]any{"mutation": map[string]any{"gatewayId": "shared-a", "sourceRecovery": src}}, map[string]any{"gatewayId": "shared-a", "sourceSha": sha, "operationId": "new-operation"}, "stores"},
-		{"retry", []string{"op", "retry-shared-rebuild", "op-1", "--reason=" + sensitive}, "operations/op-1/retry-shared-rebuild", map[string]any{"reason": sensitive}, map[string]any{"preActionStatus": map[string]any{"sourceRollback": "complete"}, "mutation": map[string]any{"kind": "retry-rolled-back-shared-rebuild", "operationId": "op-1", "retryOperationId": "new-operation"}}, map[string]any{"operationId": "op-1", "retryOperationId": "new-operation"}, "complete"},
+		{"source", []string{"gw", "recover-source", "shared-a", "--sha=" + sha, "--paired-source-sha=" + pair, "--supersede-recovery=previous"}, "gateways/shared-a/recover-source", map[string]any{"sourceSha": sha, "pairedSourceSha": pair, "supersedeRecoveryId": "previous"}, map[string]any{"mutation": map[string]any{"gatewayId": "shared-a", "sourceRecovery": src}}, map[string]any{"gatewayId": "shared-a", "sourceSha": sha, "operationId": "new-operation"}, "stores", "new-operation"},
+		{"retry", []string{"op", "retry-shared-rebuild", "op-1", "--reason=" + sensitive}, "operations/op-1/retry-shared-rebuild", map[string]any{"reason": sensitive}, map[string]any{"preActionStatus": map[string]any{"sourceRollback": "complete"}, "mutation": map[string]any{"kind": "retry-rolled-back-shared-rebuild", "operationId": "op-1", "retryOperationId": "new-operation"}}, map[string]any{"operationId": "op-1", "retryOperationId": "new-operation"}, "complete", "new-operation"},
+		{"retarget", []string{"op", "retarget-shared-rebuild", "op-parked", "--to=shared-b", "--reason=" + sensitive}, "operations/op-parked/retarget-shared-rebuild", map[string]any{"toGatewayId": "shared-b", "reason": sensitive}, map[string]any{"mutation": map[string]any{"kind": "retarget-shared-rebuild", "operationId": "op-parked", "oldTargetGatewayId": "shared-a", "toGatewayId": "shared-b", "uid": sensitive}}, map[string]any{"operationId": "op-parked", "toGatewayId": "shared-b", "slug": sensitive}, "shared-a", "op-parked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.plan["target"] = private
@@ -59,7 +60,7 @@ func TestSharedRecoveryCommands(t *testing.T) {
 			if applied.mutations()[0].idempotencyKey != "test-key" {
 				t.Fatal("missing idempotency key")
 			}
-			expectContains(t, applied.stdout, "ops inspect new-operation")
+			expectContains(t, applied.stdout, "ops inspect "+tc.next)
 			offline := invoke(opts, "--offline")
 			expectRead(t, offline)
 			if len(offline.requests) != 0 {
@@ -104,8 +105,31 @@ func TestSharedRecoveryInputs(t *testing.T) {
 		{"gw", "recover-source", "shared-a", "--sha=" + sha, "--supersede-recovery=a/b"},
 		{"ops", "retry-shared-rebuild", "op-1", "--reason= "},
 		{"op", "retry-shared-rebuild", "op-1/extra", "--reason=test"},
+		{"ops", "retarget-shared-rebuild", "op-1", "--to=shared-b", "--reason= "},
+		{"ops", "retarget-shared-rebuild", "op-1", "--to=iso-grace", "--reason=test"},
+		{"ops", "retarget-shared-rebuild", "op-1/extra", "--to=shared-b", "--reason=test"},
 	} {
 		expectNothingSent(t, fleet(t, args...))
 	}
 	expectRefused(t, fleet(t, "gw", "recover-source", "iso-grace", "--sha="+sha, "--apply"))
+}
+
+func TestSharedRetargetRefusesAnAnswerForAnotherMove(t *testing.T) {
+	args := []string{"ops", "retarget-shared-rebuild", "op-parked", "--to=shared-b", "--reason=target lost the restore"}
+	for name, mutation := range map[string]map[string]any{
+		"another operation": {"kind": "retarget-shared-rebuild", "operationId": "op-1", "oldTargetGatewayId": "shared-a", "toGatewayId": "shared-b"},
+		"another target":    {"kind": "retarget-shared-rebuild", "operationId": "op-parked", "oldTargetGatewayId": "shared-a", "toGatewayId": "shared-c"},
+		"same target":       {"kind": "retarget-shared-rebuild", "operationId": "op-parked", "oldTargetGatewayId": "shared-b", "toGatewayId": "shared-b"},
+		"another change":    {"kind": "retry-rolled-back-shared-rebuild", "operationId": "op-parked", "oldTargetGatewayId": "shared-a", "toGatewayId": "shared-b"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			expectRefused(t, fleetWith(t, fixture, runOptions{recoveryPlan: map[string]any{"mutation": mutation}}, args...))
+		})
+	}
+	wrong := runOptions{alterApplied: func(answer map[string]any) { answer["operationId"], answer["toGatewayId"] = "op-parked", "shared-c" }}
+	expectRefused(t, fleet(t, "ops", "retarget-shared-rebuild", "op-1", "--to=shared-b", "--reason=not parked"))
+	applied := fleetWith(t, fixture, wrong, append(args, "--apply")...)
+	if applied.exit == 0 || strings.Contains(applied.stdout, "accepted") {
+		t.Fatalf("accepted an answer for another target: %s", applied.stdout)
+	}
 }

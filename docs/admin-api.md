@@ -195,6 +195,10 @@ Takes `{"sourceSha": "<full commit sha>"}` with optional `"pairedSourceSha": "<f
 
 Takes `{"reason": "<why>"}` for a failed operation whose source rollback is verified complete. Requires `?dryRun=true` support on the Admin API. A dry run returns a plan with `preActionStatus.sourceRollback: "complete"` and `mutation.kind: "retry-rolled-back-shared-rebuild"` containing `retryOperationId`. On apply, returns `{"operationId": "<operation>", "retryOperationId": "<new-id>"}`. `octogee-fleet` redacts tenant identifiers, schemas and raw error text from its output.
 
+## `POST /operations/<operation>/retarget-shared-rebuild`
+
+Takes `{"toGatewayId": "<shared gateway>", "reason": "<why>"}` for a parked automatic Shared rebuild that has not committed. Requires `?dryRun=true` support on the Admin API. A dry run returns a plan with `mutation.kind: "retarget-shared-rebuild"`, the `operationId`, the `oldTargetGatewayId` and the `toGatewayId`. Applying returns 202 with the same `operationId` and `toGatewayId`; the operation keeps its ID and starts again toward the new target.
+
 ## `GET /builds`
 
 ```json
