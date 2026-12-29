@@ -80,6 +80,17 @@ var platformCommands = []*command{
 		run:      opsRetrySharedRebuild,
 	},
 	{
+		path: words("ops retarget-shared-rebuild"), usage: "<operation> --to=<gateway> --reason=<why>", argc: 1, mutating: true,
+		summary: "Move a parked automatic Shared rebuild to another Shared gateway.",
+		flags: []flagSpec{
+			valued("to", "<gateway>", "The Shared gateway that takes over as the target."),
+			valued("reason", "<why>", "Describe the repair for the audit journal."),
+		},
+		required: []string{"to", "reason"},
+		examples: []string{`<operation> --to=shared-b --reason="target lost the restore"`},
+		run:      opsRetargetSharedRebuild,
+	},
+	{
 		path: words("config inspect"), summary: "Show platform fleet configuration.",
 		examples: []string{""},
 		run:      configInspect,

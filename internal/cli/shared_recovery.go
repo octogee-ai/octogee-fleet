@@ -60,6 +60,30 @@ func opsRetrySharedRebuild(i *invocation) error {
 	return i.sharedRecovery(post(admin.Path("operations", id, "retry-shared-rebuild"), map[string]any{"reason": reason}))
 }
 
+func opsRetargetSharedRebuild(i *invocation) error {
+	id, to, reason := i.args[0], i.value("to"), strings.TrimSpace(i.value("reason"))
+	if !recoveryOperationID.MatchString(id) || !strings.HasPrefix(to, "shared-") || !gatewayIDPattern.MatchString(to) || reason == "" {
+		return errors.New("expected an operation ID, a Shared gateway for --to and a nonempty --reason")
+	}
+	replay := i.has("apply") && i.has("idempotency-key")
+	if !i.has("offline") && !replay {
+		var result struct {
+			Operation struct {
+				ID, Status string
+				StallPark  *struct{ ParkedAt, ResumedAt int64 }
+			}
+		}
+		if err := i.admin.Get(i.ctx, admin.Path("operations", id), nil, &result); err != nil {
+			return recoveryError(err)
+		}
+		park := result.Operation.StallPark
+		if result.Operation.ID != id || park == nil || park.ParkedAt <= 0 || park.ResumedAt != 0 {
+			return errors.New("a Shared retarget requires a parked operation")
+		}
+	}
+	return i.sharedRecovery(post(admin.Path("operations", id, "retarget-shared-rebuild"), map[string]any{"toGatewayId": to, "reason": reason}))
+}
+
 // The Fleet response includes tenant identifiers, database schemas and audit
 // details. Never print the request, raw plans or server error text here.
 func recoveryError(err error) error {
@@ -86,6 +110,7 @@ type recoveryPlan struct {
 	PreActionStatus struct{ SourceRollback string }
 	Mutation        struct {
 		Kind, GatewayID, OperationID, RetryOperationID string
+		OldTargetGatewayID, ToGatewayID                string
 		SourceRecovery                                 *struct {
 			SourceSha                        string
 			SchedulerStateRecovery           bool
@@ -121,12 +146,13 @@ func (i *invocation) sharedRecovery(request admin.Request) error {
 		DryRun                                              bool
 		Plans                                               []recoveryPlan
 		GatewayID, SourceSha, OperationID, RetryOperationID string
+		ToGatewayID                                         string
 	}
 	invalid := errors.New("unexpected recovery response. Check the operations journal before retrying")
 	if json.Unmarshal(data, &answer) != nil {
 		return invalid
 	}
-	source := i.has("sha")
+	source, retarget := i.has("sha"), i.has("to")
 	if i.has("apply") {
 		id := answer.OperationID
 		if answer.DryRun {
@@ -134,6 +160,10 @@ func (i *invocation) sharedRecovery(request admin.Request) error {
 		}
 		if source {
 			if answer.GatewayID != i.args[0] || answer.SourceSha != i.value("sha") {
+				return invalid
+			}
+		} else if retarget {
+			if answer.OperationID != i.args[0] || answer.ToGatewayID != i.value("to") {
 				return invalid
 			}
 		} else {
@@ -190,6 +220,13 @@ func (i *invocation) sharedRecovery(request admin.Request) error {
 			text = fmt.Sprintf("dry run, %d assignments, %d agent stores", len(s.Assignments), len(s.PostgresAgentStores))
 		}
 		text += ". Applying briefly interrupts all tenants on the source"
+	} else if retarget {
+		if m.Kind != "retarget-shared-rebuild" || m.OperationID != i.args[0] || m.ToGatewayID != i.value("to") ||
+			!gatewayIDPattern.MatchString(m.OldTargetGatewayID) || m.OldTargetGatewayID == m.ToGatewayID {
+			return invalid
+		}
+		summary["oldTargetGatewayId"], summary["toGatewayId"] = m.OldTargetGatewayID, m.ToGatewayID
+		text = fmt.Sprintf("dry run, parked move verified, target %s would be replaced by %s", m.OldTargetGatewayID, m.ToGatewayID)
 	} else {
 		if plan.PreActionStatus.SourceRollback != "complete" || m.Kind != "retry-rolled-back-shared-rebuild" ||
 			m.OperationID != i.args[0] || m.RetryOperationID == i.args[0] || !recoveryOperationID.MatchString(m.RetryOperationID) {
