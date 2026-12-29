@@ -133,3 +133,13 @@ func TestSharedRetargetRefusesAnAnswerForAnotherMove(t *testing.T) {
 		t.Fatalf("accepted an answer for another target: %s", applied.stdout)
 	}
 }
+
+func TestSharedRetargetReplaysAnApplyAfterTheMoveResumed(t *testing.T) {
+	answered := runOptions{alterApplied: func(answer map[string]any) { answer["operationId"], answer["toGatewayId"] = "op-1", "shared-b" }}
+	replayed := fleetWith(t, fixture, answered, "ops", "retarget-shared-rebuild", "op-1", "--to=shared-b", "--reason=target lost the restore", "--apply", "--idempotency-key=first-attempt")
+	expectApplied(t, replayed, adminRequest{Method: http.MethodPost, Path: "/api/admin/operations/op-1/retarget-shared-rebuild", Body: map[string]any{"toGatewayId": "shared-b", "reason": "target lost the restore"}})
+	if replayed.mutations()[0].idempotencyKey != "first-attempt" {
+		t.Fatal("replay sent without its idempotency key")
+	}
+	expectRefused(t, fleetWith(t, fixture, answered, "ops", "retarget-shared-rebuild", "op-1", "--to=shared-b", "--reason=target lost the restore", "--apply"))
+}

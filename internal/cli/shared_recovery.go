@@ -65,7 +65,8 @@ func opsRetargetSharedRebuild(i *invocation) error {
 	if !recoveryOperationID.MatchString(id) || !strings.HasPrefix(to, "shared-") || !gatewayIDPattern.MatchString(to) || reason == "" {
 		return errors.New("expected an operation ID, a Shared gateway for --to and a nonempty --reason")
 	}
-	if !i.has("offline") {
+	replay := i.has("apply") && i.has("idempotency-key")
+	if !i.has("offline") && !replay {
 		var result struct {
 			Operation struct {
 				ID, Status string
