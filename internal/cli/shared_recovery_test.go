@@ -131,11 +131,13 @@ func TestSharedRetargetRefusesAnAnswerForAnotherMove(t *testing.T) {
 		t.Run("applied answer for "+name, func(t *testing.T) {
 			wrong := runOptions{alterApplied: func(answer map[string]any) { answer["operationId"], answer["toGatewayId"] = answered[0], answered[1] }}
 			applied := fleetWith(t, fixture, wrong, append(args, "--apply")...)
-			if applied.exit == 0 || strings.Contains(applied.stdout, "accepted") {
-				t.Fatalf("accepted an answer for %s: %s", name, applied.stdout)
+			if applied.exit == 0 || strings.Contains(applied.stdout, "accepted") || len(applied.mutations()) != 1 {
+				t.Fatalf("accepted an answer for %s or never asked: %s", name, applied.stdout)
 			}
 		})
 	}
+	right := runOptions{alterApplied: func(answer map[string]any) { answer["operationId"], answer["toGatewayId"] = "op-parked", "shared-b" }}
+	expectApplied(t, fleetWith(t, fixture, right, append(args, "--apply")...), adminRequest{Method: http.MethodPost, Path: "/api/admin/operations/op-parked/retarget-shared-rebuild", Body: map[string]any{"toGatewayId": "shared-b", "reason": "target lost the restore"}})
 }
 
 func TestSharedRetargetReplaysAnApplyAfterTheMoveResumed(t *testing.T) {
